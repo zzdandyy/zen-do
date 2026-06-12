@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Zendo",
+  "version": "0.1.0",
+  "description": "Passive browsing tracker for Zendo personal data engine.",
+  "icons": {
+    "128": "icon-128.png"
+  },
+  "permissions": [
+    "tabs",
+    "idle",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://localhost:19199/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "zendo@localhost",
+      "strict_min_version": "115.0"
+    }
+  }
+}

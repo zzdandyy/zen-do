@@ -1,0 +1,98 @@
+import json
+import logging
+import os
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+# DeepSeek via Anthropic-compatible API
+DEFAULT_BASE_URL = os.getenv("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic")
+DEFAULT_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+DEFAULT_MODEL = "deepseek-v4-pro"       # heavy tasks: summary
+FAST_MODEL = "deepseek-v4-flash"         # light tasks: voice parsing
+
+
+def _get_config() -> tuple[str, str]:
+    """Get API key and base URL from env, falling back to config file."""
+    api_key = DEFAULT_API_KEY
+    base_url = DEFAULT_BASE_URL
+
+    # Try loading from server config.yaml
+    try:
+        import yaml
+        from pathlib import Path
+        for p in ["config.yaml", "server/config.yaml"]:
+            cfg_path = Path(p)
+            if cfg_path.exists():
+                cfg = yaml.safe_load(cfg_path.read_text()) or {}
+                ai_cfg = cfg.get("ai", {})
+                if not api_key:
+                    api_key = ai_cfg.get("api_key", "")
+                base_url = ai_cfg.get("base_url", base_url)
+                break
+    except Exception:
+        pass
+
+    return api_key, base_url
+
+
+async def call_llm(
+    prompt: str,
+    system: str = "",
+    model: str = DEFAULT_MODEL,
+    max_tokens: int = 2048,
+) -> str:
+    """Call LLM via Anthropic-compatible API and return the text response."""
+    api_key, base_url = _get_config()
+    if not api_key:
+        raise RuntimeError("ANTHROPIC_API_KEY not set and no api_key in config.yaml")
+
+    url = f"{base_url}/messages"
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+
+    body = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+        "thinking": {"type": "disabled"},
+    }
+    if system:
+        body["system"] = system
+
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(url, headers=headers, json=body)
+        resp.raise_for_status()
+        data = resp.json()
+        logger.debug(f"LLM response: {json.dumps(data, ensure_ascii=False)[:500]}")
+        # Handle both Anthropic format (content[0].text) and plain text content
+        content = data.get("content", [])
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list) and len(content) > 0:
+            block = content[0]
+            if isinstance(block, dict):
+                return block.get("text", "") or json.dumps(block)
+            if isinstance(block, str):
+                return block
+        logger.error(f"Unexpected LLM response format: {json.dumps(data, ensure_ascii=False)[:500]}")
+        raise ValueError(f"Unexpected LLM response format")
+
+
+async def call_llm_json(
+    prompt: str,
+    system: str = "",
+    model: str = FAST_MODEL,
+    max_tokens: int = 2048,
+) -> dict:
+    """Call LLM and parse the response as JSON."""
+    text = await call_llm(prompt, system, model, max_tokens)
+    text = text.strip()
+    if text.startswith("```"):
+        lines = text.split("\n")
+        text = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:])
+    return json.loads(text)

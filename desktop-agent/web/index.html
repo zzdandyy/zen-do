@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Zendo</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%235B8DEF'/></svg>">
+</head>
+<body>
+
+<div class="app-container" id="app">
+  <!-- Top Bar -->
+  <div class="topbar">
+    <span class="topbar-brand">Zendo</span>
+    <div class="topbar-status">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">连接中...</span>
+    </div>
+  </div>
+
+  <!-- Date Bar -->
+  <div class="datebar">
+    <div class="date-nav">
+      <button id="btnPrev" title="前一天">←</button>
+      <span class="date-title" id="dateTitle"></span>
+      <button id="btnNext" title="后一天">→</button>
+      <button id="btnToday" style="font-size:12px;width:auto;padding:0 12px;">今天</button>
+    </div>
+    <div class="view-toggle">
+      <button id="btnTimeline" class="active">时间线</button>
+      <button id="btnSummary">总结</button>
+    </div>
+  </div>
+
+  <!-- Error Banner -->
+  <div class="error-banner" id="errorBanner" style="display:none;"></div>
+
+  <!-- Content -->
+  <div id="content"></div>
+</div>
+
+<script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+# CLAUDE.md — Zendo Project Instructions
+
+## Project Context
+
+Zendo is a passive personal data engine spanning phone (Android) and computer. It captures behavior automatically — phone senses body behavior, computer senses work behavior — and AI stitches fragments into a coherent daily picture.
+
+Three endpoints: **Android App** (event collection + timeline) ↔ **Cloud Server** (WebSocket relay + AI processing + SQLite) ↔ **Desktop Agent** (event collection + command execution).
+
+## Tech Stack
+
+- **Server**: Python 3.11+, FastAPI, websockets, aiosqlite, httpx
+- **Desktop Agent**: Python 3.11+, aiohttp, pystray, watchdog, aiosqlite
+- **Android**: Kotlin, Jetpack Compose, OkHttp WebSocket, Room
+- **Database**: SQLite (WAL mode), single-file, one user
+- **AI**: DeepSeek via Anthropic-compatible API (`https://api.deepseek.com/anthropic`)
+
+## Development Principles
+
+- **Python 3.11+** — use `StrEnum`, `X | None` syntax freely
+- **asyncio everywhere** — no synchronous I/O in server or agent
+- **Events are the only data unit** — everything is an event row, `raw_data` is JSON
+- **Single user first** — no multi-tenancy until it's needed
+- **Server is a dumb pipe + smart brain** — relay is simple, AI is where intelligence lives
+- **DeepSeek thinking must be disabled** — API calls include `"thinking": {"type": "disabled"}` or DeepSeek returns thinking blocks instead of text
+
+## Commands
+
+```bash
+make install       # Install all Python deps
+make run-server    # Start server on :8765
+make run-agent     # Start desktop agent (tray + web UI :19199)
+make test          # Run all tests
+make test-ai       # AI pipeline only (mock if no API key)
+make setup-hooks   # Install git + shell hooks
+```
+
+## Key Files
+
+- `docs/PRD.md` — product requirements
+- `docs/ARCHITECTURE.md` — full technical architecture
+- `docs/UI_DESIGN.md` — design system (dark theme, colors, typography)
+- `server/main.py` — FastAPI entry point, WS handler, REST API
+- `server/ai/client.py` — DeepSeek LLM client (Anthropic-compatible API)
+- `server/ai/voice_parser.py` — transcript → structured data (todos/consumptions/commands/notes)
+- `server/ai/summarizer.py` — day events → markdown summary
+- `server/hub.py` — WebSocket device pair connection hub
+- `server/store.py` — SQLite event store (WAL mode, aiosqlite)
+- `desktop-agent/main.py` — Agent orchestrator
+- `desktop-agent/http_server.py` — Hook receiver + web UI server (:19199)
+- `desktop-agent/ws_client.py` — WebSocket client + offline queue
+- `desktop-agent/installer.py` — Git hook + shell hook installation
+- `desktop-agent/web/` — Web UI SPA (timeline + summary views)
+- `browser-extension/background.js` — Tab visit + idle tracking
+- `android/` — Android app (Kotlin + Compose)
+
+## Server Data Flow
+
+```
+Device WS → hub.connect() → receive loop:
+  EVENT        → store.insert() → ACK → (if voice: spawn ai parse)
+  COMMAND      → store.insert() → relay to desktop
+  COMMAND_RESULT → store.insert() → relay to mobile
+  HEARTBEAT    → ACK
+```
+
+## Config
+
+Server reads `server/config.yaml` (gitignored). AI key set via `ANTHROPIC_API_KEY` env var or `ai.api_key` in config. Desktop agent reads `~/.zendo/agent.yaml` (optional, defaults work for dev).
