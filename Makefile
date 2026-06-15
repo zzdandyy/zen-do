@@ -1,4 +1,4 @@
-.PHONY: install run-server run-agent test test-ai test-server test-agent test-collectors test-e2e clean setup-hooks fmt deploy
+.PHONY: install run-server run-agent test test-ai test-server test-agent test-collectors test-e2e clean setup-hooks fmt build release deploy
 
 PYTHON = python3.11
 VENV = .venv
@@ -78,6 +78,13 @@ build-agent:
 	@echo "Built: $(AGENT_DIR)/dist/Zendo Agent.app"
 	@echo "To distribute: zip the .app and share it."
 	@echo "First-time users: right-click → Open (Gatekeeper bypass)."
+
+build:
+	bash build.sh
+	@echo "→ dist/"
+
+release: build deploy
+	@echo "→ Released"
 
 deploy:
 	bash deploy/deploy.sh

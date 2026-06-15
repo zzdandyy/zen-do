@@ -7,11 +7,11 @@ data/
 *.db
 dist/
 build/
+server/config.yaml
 *.egg-info/
 .DS_Store
 *.spec
 *.iconset/
-server/config.yaml
 
 # Android
 .gradle/

@@ -32,9 +32,10 @@ make run-agent     # Start desktop agent (tray + web UI :19199)
 make test          # Run all tests
 make test-ai       # AI pipeline only (mock if no API key)
 make setup-hooks   # Install git + shell hooks
-make build-agent   # Package desktop agent as macOS .app (PyInstaller)
+make build         # Build all distributables → dist/
+make release        # Build + deploy server in one step
 bash deploy/deploy.sh  # Deploy server to production (Docker + nginx)
-cd android && ./gradlew assembleDebug  # Build Android APK
+cd android && ./gradlew assembleDebug  # Build Android APK alone
 ```
 
 ## Deployment
