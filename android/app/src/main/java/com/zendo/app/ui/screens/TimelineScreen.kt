@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -24,149 +23,90 @@ import com.zendo.app.viewmodel.MainViewModel
 @Composable
 fun TimelineScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     val blocks by viewModel.activityBlocks.collectAsState()
-    val snapshotOnly by viewModel.snapshotOnly.collectAsState()
     val loading by viewModel.activityLoading.collectAsState()
+    val hourEvents by viewModel.hourEvents.collectAsState()
 
-    val listState = rememberLazyListState()
+    LaunchedEffect(Unit) { viewModel.loadActivity(reset = true) }
 
-    // Load on first composition
-    LaunchedEffect(Unit) {
-        viewModel.loadActivity(reset = true)
-    }
-
-    // Pagination: load more when nearing the end
-    val shouldLoadMore = remember {
-        derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = listState.layoutInfo.totalItemsCount
-            lastVisible >= total - 3 && total > 0
+    if (blocks.isEmpty() && !loading) {
+        Box(modifier = modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text("还没有记录", style = MaterialTheme.typography.bodyLarge, color = TextMuted)
         }
-    }
-    LaunchedEffect(shouldLoadMore.value) {
-        if (shouldLoadMore.value && !loading) {
-            viewModel.loadActivity(reset = false)
-        }
-    }
-
-    Column(modifier = modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        // Snapshot / All toggle
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.Center,
+    } else {
+        LazyColumn(
+            modifier = modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = 80.dp),
         ) {
-            FilterChip(
-                selected = snapshotOnly,
-                onClick = { viewModel.toggleSnapshot() },
-                label = { Text("快照", style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = Elevated,
-                    selectedLabelColor = Amber,
-                ),
-                modifier = Modifier.padding(end = 8.dp),
-            )
-            FilterChip(
-                selected = !snapshotOnly,
-                onClick = { viewModel.toggleSnapshot() },
-                label = { Text("全部", style = MaterialTheme.typography.labelSmall) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = Elevated,
-                    selectedLabelColor = Amber,
-                ),
-            )
-        }
+            items(blocks, key = { it.hour }) { block ->
+                val expanded = hourEvents.containsKey(block.hour)
+                val rawEvents = hourEvents[block.hour] ?: emptyList()
 
-        // Activity blocks
-        val displayBlocks = if (snapshotOnly) blocks.filter { it.summary != null } else blocks
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = CardBg),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(14.dp)
+                            .animateContentSize(tween(250, easing = FastOutSlowInEasing)),
+                    ) {
+                        Text(
+                            "${block.hour}:00",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            color = TextMuted,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
 
-        if (displayBlocks.isEmpty() && !loading) {
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(if (snapshotOnly) "暂无快照" else "还没有记录", style = MaterialTheme.typography.bodyLarge, color = TextMuted)
-            }
-        } else {
-            LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 80.dp)) {
-                items(displayBlocks, key = { it.hour }) { block ->
-                    ActivityBlockCard(block)
-                    Spacer(Modifier.height(6.dp))
-                }
-                if (loading) {
-                    item {
-                        Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = TextMuted, strokeWidth = 2.dp)
+                        if (block.summary != null) {
+                            Text(
+                                block.summary,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp),
+                                color = TextSecondary,
+                                lineHeight = 20.sp,
+                            )
+                            TextButton(
+                                onClick = {
+                                    if (expanded) viewModel.clearHourEvents()
+                                    else viewModel.loadHourEvents(block.hour)
+                                },
+                                contentPadding = PaddingValues(top = 6.dp, bottom = 0.dp),
+                            ) {
+                                Text(
+                                    if (expanded) "▾ 收起详情" else "▸ 查看详情",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                )
+                            }
+                            if (expanded && rawEvents.isNotEmpty()) {
+                                HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 6.dp))
+                                rawEvents.forEach { evt ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(getIconById(evt.icon), null, modifier = Modifier.size(14.dp), tint = TextMuted)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(evt.title, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = TextSecondary,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(evt.time, style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = TextMuted)
+                                    }
+                                }
+                            } else if (expanded) {
+                                Text("暂无事件", style = MaterialTheme.typography.labelSmall, color = TextMuted,
+                                    modifier = Modifier.padding(top = 8.dp))
+                            }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ActivityBlockCard(block: TimelineBlock) {
-    var expanded by remember { mutableStateOf(false) }
-
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = CardBg),
-        border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp).animateContentSize(tween(250, easing = FastOutSlowInEasing)),
-        ) {
-            Text(
-                text = "${block.hour}:00",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                color = TextMuted,
-                modifier = Modifier.padding(bottom = 4.dp),
-            )
-
-            if (block.summary != null) {
-                Text(
-                    text = block.summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    lineHeight = 20.sp,
-                )
-                if (block.rawEvents.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
-                        Text(
-                            text = if (expanded) "▾ 收起 ${block.rawEvents.size} 条事件" else "▸ 查看 ${block.rawEvents.size} 条事件",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted,
-                        )
-                    }
-                    if (expanded) {
-                        HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-                        block.rawEvents.forEach { evt -> RawEventRow(evt) }
-                    }
-                }
-            } else {
-                block.rawEvents.forEach { evt -> RawEventRow(evt) }
+            if (loading) {
+                item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = TextMuted, strokeWidth = 2.dp) }}
             }
         }
-    }
-}
-
-@Composable
-private fun RawEventRow(evt: RawEventItem) {
-    val iconId = remember(evt.icon) { evt.icon }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(getIconById(iconId), null, modifier = Modifier.size(14.dp), tint = TextMuted)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = evt.title,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-            color = TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(evt.time, style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = TextMuted)
     }
 }

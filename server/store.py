@@ -66,20 +66,19 @@ class EventStore:
         return event_id
 
     async def query(
-        self, user_id: str, limit: int = 100, before: str | None = None
+        self, user_id: str, limit: int = 100, before: str | None = None, event_type: str | None = None,
     ) -> list[dict]:
+        base = "SELECT * FROM events WHERE user_id = ?"
+        params: list = [user_id]
+        if event_type:
+            base += " AND event_type = ?"
+            params.append(event_type)
         if before:
-            rows = await self.db.execute_fetchall(
-                "SELECT * FROM events WHERE user_id = ? AND timestamp < ? "
-                "ORDER BY timestamp DESC LIMIT ?",
-                (user_id, before, limit),
-            )
-        else:
-            rows = await self.db.execute_fetchall(
-                "SELECT * FROM events WHERE user_id = ? "
-                "ORDER BY timestamp DESC LIMIT ?",
-                (user_id, limit),
-            )
+            base += " AND timestamp < ?"
+            params.append(before)
+        base += " ORDER BY timestamp DESC LIMIT ?"
+        params.append(limit)
+        rows = await self.db.execute_fetchall(base, tuple(params))
         return [dict(r) for r in rows]
 
     async def query_range(

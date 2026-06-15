@@ -22,78 +22,32 @@
     'ai.parsed':'sparkles','ai.summary.daily':'sparkles','ai.summary.interval':'sparkles',
     'ai.summary.weekly':'bar-chart-2','ai.summary.monthly':'trending-up','ai.insight':'lightbulb',
   };
-
-  // Lucide icon names by overview card key
   const CARD_ICONS = {
     'steps':'footprints','coding_minutes':'code-2','total_spent':'shopping-cart',
     'screen_minutes':'smartphone','notification_count':'bell','sleep_hours':'moon',
   };
-
-  // Lucide icon element helper
-  function iconEl(name, cls) {
-    return '<i data-lucide="' + name + '" class="' + (cls || '') + '"></i>';
-  }
-
-  const EVENT_LABELS = {
-    'android.device.battery':'电量','android.device.screen_on':'亮屏','android.device.screen_off':'息屏',
-    'android.device.unlock':'解锁','android.network.wifi_connected':'WiFi','android.sensor.steps':'步数',
-    'android.usage.foreground':'前台','android.notification.posted':'通知','android.media.playback':'播放',
-    'android.media.screenshot':'截图','android.media.camera_photo':'拍照','android.location.position':'位置',
-    'desktop.file.edit':'编辑','desktop.app.foreground':'窗口','desktop.git.commit':'提交',
-    'desktop.shell.command':'终端','desktop.system.lock':'锁屏','desktop.system.unlock':'解锁',
-    'desktop.browser.visit':'浏览','desktop.media.playback':'音乐','mobile.voice':'语音',
-    'ai.parsed':'AI','ai.summary.daily':'日终','ai.summary.interval':'快照','ai.insight':'洞察',
-  };
+  function iconEl(name, cls) { return '<i data-lucide="' + name + '" class="' + (cls || '') + '"></i>'; }
 
   const state = {
     serverUrl: localStorage.getItem('zendo_server') || window.ZENDO_API_URL || 'http://localhost:8765',
-    currentDate: new Date().toISOString().slice(0,10),
-    loading: false, error: null, connected: false,
-    // Events
-    events: [], eventCursor: null, eventHasMore: true, eventLoading: false,
-    // Overview
-    overviewData: null,
-    // Timeline mode
-    snapshotOnly: false,
-    // Summary
-    summaryText: '',
+    currentDate: new Date().toISOString().slice(0,10), loading: false, error: null, connected: false,
+    intervals: [], summaryText: '', overviewData: null, insights: [],
   };
 
   const D = id => document.getElementById(id);
 
   async function init() {
     const params = new URLSearchParams(location.search);
-    if (params.get('server')) {
-      state.serverUrl = params.get('server');
-      localStorage.setItem('zendo_server', state.serverUrl);
-    }
-    try {
-      const r = await fetch('/api/config');
-      if (r.ok) { const c = await r.json(); if (c.api_url) state.serverUrl = c.api_url; }
-    } catch (_) {}
-
+    if (params.get('server')) { state.serverUrl = params.get('server'); localStorage.setItem('zendo_server', state.serverUrl); }
+    try { const r = await fetch('/api/config'); if (r.ok) { const c = await r.json(); if (c.api_url) state.serverUrl = c.api_url; } } catch (_) {}
     D('btnPrev').onclick = () => changeDate(-1);
     D('btnNext').onclick = () => changeDate(1);
-    D('dateTitle').onclick = () => {
-      state.currentDate = new Date().toISOString().slice(0,10);
-      refresh();
-    };
-    D('btnSnapshot').onclick = () => { state.snapshotOnly = true; updateToggle(); renderTimeline(); };
-    D('btnAll').onclick = () => { state.snapshotOnly = false; updateToggle(); renderTimeline(); };
+    D('dateTitle').onclick = () => { state.currentDate = new Date().toISOString().slice(0,10); refresh(); };
     D('btnGenSummary').onclick = genSummary;
-
     updateDateLabel();
     await checkHealth();
     await refresh();
     setInterval(checkHealth, 30000);
-
-    // Scroll pagination
-    D('timelineContent').addEventListener('scroll', onTimelineScroll);
-  }
-
-  function updateToggle() {
-    D('btnSnapshot').classList.toggle('active', state.snapshotOnly);
-    D('btnAll').classList.toggle('active', !state.snapshotOnly);
   }
 
   async function api(path, opts) {
@@ -110,272 +64,211 @@
     else { dot.classList.add('offline'); txt.textContent = '未连接'; }
   }
 
-  // ─── Event Loading (paginated) ─────────────────
+  // ─── Data Loading ────────────────────────────
 
-  async function loadEvents(reset) {
-    if (reset) {
-      state.events = [];
-      state.eventCursor = null;
-      state.eventHasMore = true;
-    }
-    if (!state.eventHasMore || state.eventLoading) return;
-
-    state.eventLoading = true;
-    try {
-      const params = new URLSearchParams({ limit: '50' });
-      if (state.eventCursor) params.set('cursor', state.eventCursor);
-      const data = await api(`/events/default?${params}`);
-      const newEvents = (data.events || []).filter(e =>
-        (e.timestamp || '').startsWith(state.currentDate)
-      );
-      state.events = state.events.concat(newEvents);
-      state.eventCursor = data.next_cursor;
-      state.eventHasMore = !!data.next_cursor;
-    } catch (_) {}
-    state.eventLoading = false;
+  async function loadIntervals() {
+    // Fetch only interval summaries for the date
+    const all = await api(`/events/default?type=ai.summary.interval&limit=50`);
+    state.intervals = (all.events || []).filter(e => (e.timestamp || '').startsWith(state.currentDate));
   }
-
-  async function loadMoreEvents() {
-    if (state.eventLoading) return;
-    const el = D('timelineContent');
-    const oldScroll = el.scrollTop;
-    await loadEvents(false);
-    renderTimeline();
-    el.scrollTop = oldScroll;
-  }
-
-  function onTimelineScroll() {
-    const el = D('timelineContent');
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) {
-      loadMoreEvents();
-    }
-  }
-
-  // ─── Overview + Summary Loading ───────────────
 
   async function loadOverview() {
+    try { state.overviewData = await api(`/overview/default?date=${state.currentDate}`); }
+    catch (_) { state.overviewData = null; }
+  }
+
+  async function loadInsights() {
     try {
-      state.overviewData = await api(`/overview/default?date=${state.currentDate}`);
-    } catch (_) {
-      state.overviewData = null;
-    }
+      const data = await api(`/stats/default?period=today&with_insights=true&date=${state.currentDate}`);
+      state.insights = data.insights || [];
+    } catch (_) { state.insights = []; }
   }
 
   async function loadSummary() {
-    const dailyEvent = state.events.find(e => e.event_type === 'ai.summary.daily');
+    const daily = state.intervals.find(e => false); // placeholder; daily summary loaded separately
+    // Find daily summary from overview or load separately
+    const allEvents = await api(`/events/default?limit=200`);
+    const dailyEvent = (allEvents.events || []).find(e =>
+      e.event_type === 'ai.summary.daily' && (e.timestamp || '').startsWith(state.currentDate)
+    );
     if (dailyEvent) {
       try {
-        const raw = typeof dailyEvent.raw_data === 'string'
-          ? JSON.parse(dailyEvent.raw_data) : dailyEvent.raw_data;
+        const raw = typeof dailyEvent.raw_data === 'string' ? JSON.parse(dailyEvent.raw_data) : dailyEvent.raw_data;
         state.summaryText = (raw.summary || '').trim();
       } catch (_) { state.summaryText = ''; }
-    } else {
-      state.summaryText = '';
-    }
+    } else { state.summaryText = ''; }
   }
 
   async function refresh() {
     state.loading = true; state.error = null; updateDateLabel();
-    try {
-      await Promise.all([loadEvents(true), loadOverview()]);
-    } catch (e) { state.error = e.message; }
-    await loadSummary();
+    try { await Promise.all([loadIntervals(), loadOverview(), loadInsights(), loadSummary()]); }
+    catch (e) { state.error = e.message; }
     state.loading = false;
     render();
   }
 
   function changeDate(delta) {
-    const d = new Date(state.currentDate + 'T12:00:00');
-    d.setDate(d.getDate() + delta);
-    state.currentDate = d.toISOString().slice(0,10);
-    refresh();
+    const d = new Date(state.currentDate + 'T12:00:00'); d.setDate(d.getDate() + delta);
+    state.currentDate = d.toISOString().slice(0,10); refresh();
   }
 
   function updateDateLabel() {
     const today = new Date().toISOString().slice(0,10);
     const d = new Date(state.currentDate + 'T12:00:00');
     const days = Math.round((d - new Date(today+'T12:00:00')) / 86400000);
-    const labels = {0:'今天','-1':'昨天',1:'明天'};
-    D('dateTitle').textContent = labels[days] || d.toLocaleDateString('zh-CN',{weekday:'short',month:'short',day:'numeric'});
+    D('dateTitle').textContent = ({0:'今天','-1':'昨天',1:'明天'})[days] || d.toLocaleDateString('zh-CN',{weekday:'short',month:'short',day:'numeric'});
     D('btnNext').style.visibility = state.currentDate >= today ? 'hidden' : 'visible';
   }
 
   async function genSummary() {
     D('btnGenSummary').textContent = '生成中…'; D('btnGenSummary').disabled = true;
-    try {
-      await api(`/summary/default/${state.currentDate}`, { method: 'POST' });
-      await loadEvents(true);
-      await loadSummary();
-      render();
-    } catch (e) { state.error = '生成失败: ' + e.message; }
+    try { await api(`/summary/default/${state.currentDate}`, { method: 'POST' }); await refresh(); }
+    catch (e) { state.error = '生成失败: ' + e.message; }
     D('btnGenSummary').textContent = '生成日终总结'; D('btnGenSummary').disabled = false;
   }
-
   window._gen = genSummary;
+
+  // ─── Hour detail loading ─────────────────────
+
+  async function loadHourDetail(hour, cardEl) {
+    const block = cardEl.parentElement;
+    const existing = block.querySelector('.raw-events');
+    if (existing) { existing.remove(); cardEl.classList.remove('expanded'); return; }
+
+    const loading = document.createElement('div');
+    loading.className = 'load-more'; loading.textContent = '加载中…';
+    block.appendChild(loading);
+
+    try {
+      const data = await api(`/events/default/hour?date=${state.currentDate}&hour=${parseInt(hour)}&limit=100`);
+      const events = data.events || [];
+      let html = '<div class="raw-events" style="max-height:400px;overflow-y:auto">';
+      if (!events.length) {
+        html += '<div class="empty-hint" style="padding:8px;font-size:12px">暂无事件</div>';
+      } else {
+        // Merge consecutive notifications
+        const merged = []; let pending = null;
+        for (const e of events) {
+          const raw = typeof e.raw_data === 'string' ? JSON.parse(e.raw_data || '{}') : (e.raw_data || {});
+          if (e.event_type === 'android.notification.posted') {
+            const app = raw.app_name || raw.package_name || '';
+            if (pending && pending.appKey === app + '|' + e.source) {
+              pending.count++; continue;
+            }
+            pending = { e, raw, appKey: app + '|' + e.source, count: 1 };
+            merged.push(pending);
+          } else { pending = null; merged.push({ e, raw, count: 1 }); }
+        }
+        html += merged.map(item => {
+          const e = item.e, raw = item.raw, time = utcToBeijingTime(e.timestamp);
+          if (item.count > 1 && item.appKey) {
+            return '<div class="raw-event">' + iconEl('messages-square', 're-icon') +
+              '<span class="re-title">' + item.count + ' 条通知 · ' + esc(raw.app_name || raw.package_name || '') + '</span>' +
+              '<span class="re-time">' + time + '</span></div>';
+          }
+          return '<div class="raw-event">' + iconEl(ICONS[e.event_type] || 'help-circle', 're-icon') +
+            '<span class="re-title">' + esc(fmtTitle(e, raw)) + '</span>' +
+            '<span class="re-time">' + time + '</span></div>';
+        }).join('');
+      }
+      html += '</div>';
+      loading.insertAdjacentHTML('beforebegin', html);
+    } catch (_) {
+      loading.textContent = '加载失败';
+    }
+    loading.remove();
+    cardEl.classList.add('expanded');
+    if (window.lucide) lucide.createIcons();
+  }
+  window._loadHour = loadHourDetail;
+
+  // ─── Card click ──────────────────────────────
+
+  window._cardClick = function(card) {
+    const key = card.dataset.key;
+    const detail = D('cardDetail');
+    if (detail.dataset.activeKey === key) { detail.style.display = 'none'; detail.dataset.activeKey = ''; return; }
+    const c = (state.overviewData?.cards || []).find(x => x.key === key);
+    if (!c) return;
+    detail.dataset.activeKey = key; detail.style.display = 'block';
+    const iconName = CARD_ICONS[c.key] || c.icon || 'help-circle';
+    detail.innerHTML =
+      '<div class="card-detail-header">' + iconEl(iconName, '') + ' ' + c.label + ' 详情</div>' +
+      '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>' +
+      (c.compare ? '<div class="card-detail-compare ' + (c.trend || '') + '">对比昨天：' + c.compare + '</div>' : '');
+    if (window.lucide) lucide.createIcons();
+  };
 
   // ─── Render ──────────────────────────────────
 
   function render() {
     renderSummary();
     renderTimeline();
-    renderStats();
-    // Refresh Lucide icons after DOM update
+    renderOverview();
     if (window.lucide) lucide.createIcons();
   }
 
-  // ─── Left Column: Daily Summary ────────────────
-
   function renderSummary() {
-    const el = D('summaryContent');
-    const actions = D('summaryActions');
-
-    if (state.loading) { el.innerHTML = skel(3); actions.style.display = 'none'; return; }
-
+    const el = D('summaryContent'), actions = D('summaryActions');
+    if (state.loading) { el.innerHTML = Array(3).fill('<div class="skeleton"></div>').join(''); actions.style.display = 'none'; return; }
     if (state.summaryText) {
       el.innerHTML = '<div class="summary-body">' + md(state.summaryText) + '</div>';
       actions.style.display = 'none';
     } else {
-      const today = new Date().toISOString().slice(0,10);
-      el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') +
-        (state.currentDate === today ? '<br>今天的总结尚未生成<br>将在凌晨自动生成' : '<br>暂无总结') +
-        '</div>';
+      el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') + '<br>' +
+        (state.currentDate === new Date().toISOString().slice(0,10) ? '今天的总结尚未生成<br>将在凌晨自动生成' : '暂无总结') + '</div>';
       actions.style.display = 'block';
     }
   }
 
-  // ─── Center Column: Activity Timeline ──────────
-
   function renderTimeline() {
-    const el = D('timelineContent');
-    const countEl = D('eventCount');
+    const el = D('timelineContent'), countEl = D('eventCount');
+    if (state.loading) { el.innerHTML = Array(5).fill('<div class="skeleton"></div>').join(''); countEl.textContent = ''; return; }
 
-    if (state.loading) { el.innerHTML = skel(5); countEl.textContent = ''; return; }
-
-    const intervals = [], regular = [];
-    for (const e of state.events) {
-      if (e.event_type === 'ai.summary.interval') { intervals.push(e); }
-      else if (!e.event_type.startsWith('ai.summary.')) { regular.push(e); }
-    }
-
-    // Build interval lookup by UTC+8 hour
-    const intervalByHour = {};
-    for (const s of intervals) {
+    // Group intervals by UTC+8 hour
+    const groups = {};
+    for (const s of state.intervals) {
       try {
         const raw = typeof s.raw_data === 'string' ? JSON.parse(s.raw_data) : (s.raw_data || {});
-        const ws = raw.window_start;
-        if (ws) { const h = utcToBeijingHour(ws); if (h != null) intervalByHour[h] = raw; }
+        const ws = raw.window_start; const summary = raw.summary;
+        if (ws && summary) {
+          const h = utcToBeijingHour(ws);
+          if (!groups[h]) groups[h] = [];
+          groups[h].push({ summary, count: raw.event_count || 0, ts: s.timestamp });
+        }
       } catch (_) {}
     }
 
-    // Group regular events by UTC+8 hour
-    const groups = {};
-    for (const e of regular) {
-      const h = utcToBeijingHour(e.timestamp);
-      if (!groups[h]) groups[h] = [];
-      groups[h].push(e);
-    }
-
     const hours = Object.keys(groups).sort();
-    countEl.textContent = regular.length + ' 事件';
+    countEl.textContent = hours.length + ' 快照';
 
     if (!hours.length) {
       el.innerHTML = '<div class="empty-hint">' + iconEl('moon', 'empty-icon') + '还没有记录</div>';
       return;
     }
 
-    // Snapshot mode: only hours with interval summaries
-    const displayHours = state.snapshotOnly
-      ? hours.filter(h => intervalByHour[h])
-      : hours;
-
-    if (state.snapshotOnly && !displayHours.length) {
-      el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') + '暂无快照</div>';
-      return;
-    }
-
     let html = '';
-    for (const h of displayHours) {
-      const hourEvents = groups[h];
-      const summary = intervalByHour[h];
-
+    for (const h of hours) {
+      const items = groups[h];
       html += '<div class="activity-hour">' + h + ':00</div>';
-
-      if (summary && summary.summary) {
+      for (const item of items) {
         html += '<div class="activity-block" data-hour="' + h + '">' +
-          '<div class="activity-summary-card" onclick="window._toggleBlock(this)">' +
-          '<div class="summary-text">' + esc(summary.summary) + '</div>' +
-          '<div class="expand-hint"><span class="arrow">▸</span> 查看 ' + hourEvents.length + ' 条事件</div>' +
-          '</div><div class="raw-events" style="display:none">' +
-          renderRawEvents(hourEvents) + '</div></div>';
-      } else if (!state.snapshotOnly) {
-        html += '<div class="event-list-card">' + renderRawEvents(hourEvents) + '</div>';
+          '<div class="activity-summary-card" onclick="window._loadHour(\'' + h + '\',this)">' +
+          '<div class="summary-text">' + esc(item.summary) + '</div>' +
+          '<div class="expand-hint"><span class="arrow">▸</span> 查看详情</div>' +
+          '</div></div>';
       }
     }
-
-    // Loading indicator for pagination
-    if (state.eventHasMore) {
-      html += '<div class="load-more" id="loadMore"><span>加载更多…</span></div>';
-    }
-
     el.innerHTML = html;
   }
 
-  function renderRawEvents(events) {
-    const merged = [];
-    let pending = null;
-    for (const e of events) {
-      const raw = typeof e.raw_data === 'string' ? JSON.parse(e.raw_data || '{}') : (e.raw_data || {});
-      if (e.event_type === 'android.notification.posted') {
-        const app = raw.app_name || raw.package_name || '';
-        if (pending && pending.appKey === app + '|' + e.source) {
-          pending.count++;
-          if (!pending.sample && (raw.title || raw.text)) {
-            pending.sample = (raw.title || raw.text || '').slice(0, 40);
-          }
-          continue;
-        }
-        pending = { e, raw, appKey: app + '|' + e.source, count: 1, sample: (raw.title || raw.text || '').slice(0, 40) };
-        merged.push(pending);
-      } else {
-        pending = null;
-        merged.push({ e, raw, count: 1 });
-      }
-    }
-    return merged.map(item => {
-      const e = item.e, raw = item.raw, time = utcToBeijingTime(e.timestamp);
-      if (item.count > 1 && item.appKey) {
-        return '<div class="raw-event">' +
-          iconEl('messages-square', 're-icon') +
-          '<span class="re-title">' + item.count + ' 条通知 · ' + esc(raw.app_name || raw.package_name || '') + '</span>' +
-          '<span class="re-time">' + time + '</span></div>';
-      }
-      return '<div class="raw-event" title="' + esc(JSON.stringify(raw)) + '">' +
-        iconEl(ICONS[e.event_type] || 'help-circle', 're-icon') +
-        '<span class="re-title">' + esc(fmtTitle(e, raw)) + '</span>' +
-        '<span class="re-time">' + time + '</span></div>';
-    }).join('');
-  }
-
-  window._toggleBlock = function(card) {
-    const block = card.parentElement;
-    const raw = block.querySelector('.raw-events');
-    const isOpen = raw.style.display !== 'none';
-    raw.style.display = isOpen ? 'none' : 'block';
-    card.classList.toggle('expanded', !isOpen);
-  };
-
-  // ─── Right Column: Overview + Insights ─────────
-
-  function renderStats() {
+  function renderOverview() {
     const ov = state.overviewData;
-
     // AI overview text
     if (ov?.text) {
       D('overviewText').innerHTML = '<p>' + esc(ov.text) + '</p>';
       D('overviewText').style.display = '';
-    } else {
-      D('overviewText').style.display = 'none';
-    }
+    } else { D('overviewText').style.display = 'none'; }
 
     // Clickable stat cards
     if (ov?.cards?.length) {
@@ -389,58 +282,24 @@
           (c.compare ? ' <span class="stat-compare ' + trendClass + '">' + c.compare + '</span>' : '') +
           '</div></div>';
       }).join('') + '</div>';
-    } else {
-      D('statsGrid').innerHTML = '';
-    }
+    } else { D('statsGrid').innerHTML = ''; }
 
-    // Card detail (hidden by default)
-    D('cardDetail').innerHTML = '';
-    D('cardDetail').style.display = 'none';
+    D('cardDetail').innerHTML = ''; D('cardDetail').style.display = 'none';
 
     // Insights
-    const ins = ov?.insights || state.overviewData?._insights || [];
-    if (ins.length) {
+    if (state.insights.length) {
       const lvlI = { warning: 'alert-triangle', praise: 'trophy', info: 'info', anomaly: 'alert-circle' };
-      D('insightsList').innerHTML = ins.map(i =>
+      D('insightsList').innerHTML = state.insights.map(i =>
         '<div class="insight-card ' + (i.level || 'info') + '">' +
         '<div class="insight-header">' + iconEl(lvlI[i.level] || 'lightbulb', 'insight-level-icon') +
         '<span class="insight-title">' + esc(i.title) + '</span></div>' +
         '<div class="insight-detail">' + esc(i.detail) + '</div>' +
-        (i.suggestion ? '<div class="insight-suggestion">' + esc(i.suggestion) + '</div>' : '') +
-        '</div>').join('');
-    } else {
-      D('insightsList').innerHTML = '<div class="empty-hint" style="padding:10px;font-size:13px">暂无洞察</div>';
-    }
+        (i.suggestion ? '<div class="insight-suggestion">' + esc(i.suggestion) + '</div>' : '') + '</div>'
+      ).join('');
+    } else { D('insightsList').innerHTML = '<div class="empty-hint" style="padding:10px;font-size:13px">暂无洞察</div>'; }
   }
 
-  window._cardClick = function(card) {
-    const key = card.dataset.key;
-    const ov = state.overviewData;
-    if (!ov?.cards) return;
-
-    const c = ov.cards.find(x => x.key === key);
-    if (!c) return;
-
-    // Simple expand: show detail below the card
-    const detail = D('cardDetail');
-    if (detail.dataset.activeKey === key) {
-      detail.style.display = 'none';
-      detail.dataset.activeKey = '';
-      return;
-    }
-    detail.dataset.activeKey = key;
-    detail.style.display = 'block';
-    const iconName = CARD_ICONS[c.key] || c.icon || 'help-circle';
-    detail.innerHTML =
-      '<div class="card-detail-header">' + iconEl(iconName, '') + ' ' + c.label + ' 详情</div>' +
-      '<div class="card-detail-body">' +
-      '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>' +
-      (c.compare ? '<div class="card-detail-compare ' + (c.trend || '') + '">对比昨天：' + c.compare + '</div>' : '') +
-      '</div>';
-    if (window.lucide) lucide.createIcons();
-  };
-
-  // ─── Helpers ──────────────────────────────────
+  // ─── Helpers ─────────────────────────────────
 
   function fmtTitle(e, raw) {
     const t = e.event_type;
@@ -491,36 +350,29 @@
     if (t === 'ai.insight') return (raw.insights?.length || 0) + ' 条洞察';
     if (t === 'ai.summary.daily') return '每日总结'; if (t === 'ai.summary.interval') return '时段总结';
     if (t === 'ai.summary.weekly') return '周报 (' + (raw.week || '') + ')'; if (t === 'ai.summary.monthly') return '月报 (' + (raw.month || '') + ')';
-    return EVENT_LABELS[t] || t;
+    return t;
   }
 
   function utcToBeijingHour(ts) {
     if (!ts) return '—';
-    try { const d = new Date(ts); if (isNaN(d)) return '—'; return String((d.getUTCHours() + 8) % 24).padStart(2, '0'); }
+    try { const d = new Date(ts); return String((d.getUTCHours() + 8) % 24).padStart(2, '0'); }
     catch (_) { return '—'; }
   }
   function utcToBeijingTime(ts) {
     if (!ts) return '';
-    try { const d = new Date(ts); if (isNaN(d)) return ''; return String((d.getUTCHours() + 8) % 24).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); }
+    try { const d = new Date(ts); return String((d.getUTCHours() + 8) % 24).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); }
     catch (_) { return ''; }
   }
-
   function md(m) {
     let h = esc(m);
-    h = h.replace(/^#### (.+)$/gm, '<h4>$1</h4>');
-    h = h.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-    h = h.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-    h = h.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-    h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    h = h.replace(/^- (.+)$/gm, '<li>$1</li>');
-    h = h.replace(/(<li>.*<\/li>\n?)+/g, '<ul>$&</ul>');
-    h = h.replace(/\n\n/g, '</p><p>');
-    h = '<p>' + h + '</p>';
-    h = h.replace(/<p>\s*<\/p>/g, '');
+    h = h.replace(/^#### (.+)$/gm, '<h4>$1</h4>'); h = h.replace(/^### (.+)$/gm, '<h3>$1</h3>');
+    h = h.replace(/^## (.+)$/gm, '<h2>$1</h2>'); h = h.replace(/^# (.+)$/gm, '<h1>$1</h1>');
+    h = h.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'); h = h.replace(/^- (.+)$/gm, '<li>$1</li>');
+    h = h.replace(/(<li>.*<\/li>\n?)+/g, '<ul>$&</ul>'); h = h.replace(/\n\n/g, '</p><p>');
+    h = '<p>' + h + '</p>'; h = h.replace(/<p>\s*<\/p>/g, '');
     return h;
   }
-  function esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
-  function skel(n) { return '<div style="padding-top:4px">' + Array(n).fill('<div class="skeleton"></div>').join('') + '</div>'; }
+  function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
   init();
 })();

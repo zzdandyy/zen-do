@@ -11,6 +11,7 @@ import com.zendo.app.ui.screens.OverviewCard
 import com.zendo.app.ui.screens.RawEventItem
 import com.zendo.app.ui.screens.TimelineBlock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -123,7 +124,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ─── Home: Load overview + insights ─────────
+    // ─── Home: Load overview + insights (parallel) ─
 
     fun loadHome() {
         viewModelScope.launch {
@@ -131,10 +132,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val baseUrl = restApiUrl()
                 val dateStr = _currentDate.value.toString()
 
-                // Load AI overview
-                val ovJson = withContext(Dispatchers.IO) {
-                    fetchJson("$baseUrl/overview/default?date=$dateStr")
-                }
+                // Fetch overview + stats in parallel
+                val ovDeferred = async(Dispatchers.IO) { fetchJson("$baseUrl/overview/default?date=$dateStr") }
+                val statsDeferred = async(Dispatchers.IO) { fetchJson("$baseUrl/stats/default?period=today&with_insights=true&date=$dateStr") }
+
+                val ovJson = ovDeferred.await()
                 if (ovJson != null) {
                     _overviewText.value = ovJson.optString("text", null)
                     val cardsArr = ovJson.optJSONArray("cards")
@@ -143,12 +145,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         for (i in 0 until cardsArr.length()) {
                             val c = cardsArr.getJSONObject(i)
                             cards.add(OverviewCard(
-                                key = c.optString("key", ""),
-                                icon = c.optString("icon", ""),
-                                label = c.optString("label", ""),
-                                value = c.opt("value")?.toString() ?: "—",
-                                unit = c.optString("unit", ""),
-                                compare = c.optString("compare", null),
+                                key = c.optString("key", ""), icon = c.optString("icon", ""),
+                                label = c.optString("label", ""), value = c.opt("value")?.toString() ?: "—",
+                                unit = c.optString("unit", ""), compare = c.optString("compare", null),
                                 trend = c.optString("trend", null),
                             ))
                         }
@@ -156,10 +155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Load stats for insights
-                val statsJson = withContext(Dispatchers.IO) {
-                    fetchJson("$baseUrl/stats/default?period=today&with_insights=true&date=$dateStr")
-                }
+                val statsJson = statsDeferred.await()
                 if (statsJson != null) {
                     val insArr = statsJson.optJSONArray("insights")
                     if (insArr != null) {
@@ -167,10 +163,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         for (i in 0 until insArr.length()) {
                             val obj = insArr.getJSONObject(i)
                             list.add(Insight(
-                                type = obj.optString("type", ""),
-                                level = obj.optString("level", ""),
-                                title = obj.optString("title", ""),
-                                detail = obj.optString("detail", ""),
+                                type = obj.optString("type", ""), level = obj.optString("level", ""),
+                                title = obj.optString("title", ""), detail = obj.optString("detail", ""),
                                 suggestion = obj.optString("suggestion", null),
                             ))
                         }
@@ -181,41 +175,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ─── Activity: Paginated timeline ───────────
+    // ─── Activity: Snapshot timeline ─────────────
 
     fun loadActivity(reset: Boolean = false) {
         viewModelScope.launch {
-            if (reset) {
-                _activityBlocks.value = emptyList()
-                _activityCursor = null
-                _activityHasMore = true
-            }
-            if (!_activityHasMore || _activityLoading.value) return@launch
+            if (reset) _activityBlocks.value = emptyList()
             _activityLoading.value = true
-
             try {
                 val baseUrl = restApiUrl()
                 val dateStr = _currentDate.value.toString()
-                val params = mutableListOf("limit=50")
-                if (_activityCursor != null) params.add("cursor=$_activityCursor")
-
+                // Only fetch interval summaries
                 val json = withContext(Dispatchers.IO) {
-                    fetchJson("$baseUrl/events/default?${params.joinToString("&")}")
+                    fetchJson("$baseUrl/events/default?limit=50&type=ai.summary.interval")
                 }
                 if (json != null) {
-                    _activityCursor = json.optString("next_cursor", null)
-                    _activityHasMore = _activityCursor != null
-                    val newBlocks = buildTimeline(json, dateStr)
-                    _activityBlocks.value = _activityBlocks.value + newBlocks
+                    _activityBlocks.value = buildTimeline(json, dateStr)
                 }
             } catch (_: Exception) {}
             _activityLoading.value = false
         }
     }
 
-    fun toggleSnapshot() {
-        _snapshotOnly.value = !_snapshotOnly.value
+    fun loadHourEvents(hour: String) {
+        viewModelScope.launch {
+            try {
+                val baseUrl = restApiUrl()
+                val dateStr = _currentDate.value.toString()
+                val json = withContext(Dispatchers.IO) {
+                    fetchJson("$baseUrl/events/default/hour?date=$dateStr&hour=$hour&limit=100")
+                }
+                if (json != null) {
+                    val evts = json.optJSONArray("events") ?: return@launch
+                    val items = mutableListOf<RawEventItem>()
+                    for (i in 0 until evts.length()) {
+                        items.add(formatRawEvent(evts.getJSONObject(i)))
+                    }
+                    _hourEvents.value = _hourEvents.value + (hour to items)
+                }
+            } catch (_: Exception) {}
+        }
     }
+
+    fun clearHourEvents() { _hourEvents.value = emptyMap() }
 
     // ─── Summary ────────────────────────────────
 
@@ -241,12 +242,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _summaryLoading.value = true
             try {
                 val baseUrl = restApiUrl()
-                val result = withContext(Dispatchers.IO) {
-                    fetchJson("$baseUrl/summary/default/${_currentDate.value}")
+                val dateStr = _currentDate.value.toString()
+                // Search events for ai.summary.daily (not GET on POST endpoint)
+                val eventsJson = withContext(Dispatchers.IO) {
+                    fetchJson("$baseUrl/events/default?limit=100&type=ai.summary.daily")
                 }
-                if (result != null) {
-                    val summary = result.optString("summary", "")
-                    if (summary.isNotBlank()) _summaryMarkdown.value = summary
+                if (eventsJson != null) {
+                    val evts = eventsJson.optJSONArray("events")
+                    if (evts != null) {
+                        for (i in 0 until evts.length()) {
+                            val e = evts.getJSONObject(i)
+                            val ts = e.optString("timestamp", "")
+                            if (ts.startsWith(dateStr)) {
+                                val raw = JSONObject(e.optString("raw_data", "{}"))
+                                val s = raw.optString("summary", "")
+                                if (s.isNotBlank()) { _summaryMarkdown.value = s; break }
+                            }
+                        }
+                    }
                 }
             } catch (_: Exception) {}
             _summaryLoading.value = false
