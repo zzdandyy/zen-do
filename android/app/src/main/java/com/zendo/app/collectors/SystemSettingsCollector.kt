@@ -1,0 +1,101 @@
+package com.zendo.app.collectors
+
+import android.content.ContentResolver
+import android.content.Context
+import android.database.ContentObserver
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import com.zendo.app.data.Event
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+class SystemSettingsCollector(
+    private val context: Context,
+    private val pipeline: EventPipeline
+) : EventCollector {
+    override val name = "SystemSettings"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val intervalMs = 30_000L
+    private var running = false
+    private var lastDndMode: Int = -1
+    private var lastBrightness: Int = -1
+    private var lastAutoBrightness: Int = -1
+
+    override fun start() {
+        running = true
+        // Brightness observer
+        context.contentResolver.registerContentObserver(
+            Settings.System.CONTENT_URI, true,
+            object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean, uri: Uri?) {
+                    checkBrightness()
+                }
+            }
+        )
+        // DND poll
+        scope.launch {
+            while (running) {
+                checkDnd()
+                delay(intervalMs)
+            }
+        }
+        // Initial reads
+        checkBrightness()
+        checkDnd()
+    }
+
+    private fun checkBrightness() {
+        val cr = context.contentResolver
+        try {
+            val brightness = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS)
+            val autoMode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.JELLY_BEAN_MR1) {
+                Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE)
+            } else -1
+
+            if (brightness != lastBrightness || autoMode != lastAutoBrightness) {
+                lastBrightness = brightness
+                lastAutoBrightness = autoMode
+                pipeline.offer(Event.create(
+                    eventType = "android.device.brightness",
+                    rawData = JSONObject().apply {
+                        put("level", brightness)
+                        put("max", 255)
+                        put("auto", autoMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+                    }.toString()
+                ))
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun checkDnd() {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val filter = nm.currentInterruptionFilter
+            val mode = when (filter) {
+                android.app.NotificationManager.INTERRUPTION_FILTER_ALL -> "all"
+                android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY -> "priority"
+                android.app.NotificationManager.INTERRUPTION_FILTER_NONE -> "none"
+                android.app.NotificationManager.INTERRUPTION_FILTER_ALARMS -> "alarms"
+                else -> "unknown"
+            }
+            if (filter != lastDndMode) {
+                lastDndMode = filter
+                pipeline.offer(Event.create(
+                    eventType = "android.device.dnd_changed",
+                    rawData = JSONObject().apply {
+                        put("mode", mode)
+                    }.toString()
+                ))
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun stop() {
+        running = false
+        scope.cancel()
+    }
+}

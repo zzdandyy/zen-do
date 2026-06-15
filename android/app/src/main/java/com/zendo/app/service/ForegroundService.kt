@@ -57,6 +57,8 @@ class ForegroundService : Service() {
         registerCollector(CalendarCollector(this, pipeline))
         registerCollector(BluetoothCollector(this, pipeline))
         registerCollector(AmbientSensorCollector(this, pipeline))
+        registerCollector(MediaStoreCollector(this, pipeline))
+        registerCollector(SystemSettingsCollector(this, pipeline))
         registerCollector(VoiceCollector(this, pipeline))
 
         // Wire static pipelines
