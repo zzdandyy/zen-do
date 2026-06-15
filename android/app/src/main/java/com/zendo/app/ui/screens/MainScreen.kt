@@ -23,7 +23,7 @@ import java.time.format.DateTimeFormatter
 fun MainScreen(viewModel: MainViewModel, onSettings: () -> Unit) {
     val currentDate by viewModel.currentDate.collectAsState()
     val viewMode by viewModel.viewMode.collectAsState()
-    val summary by viewModel.summary.collectAsState()
+    val summaryMarkdown by viewModel.summaryMarkdown.collectAsState()
     val connected by viewModel.connected.collectAsState()
     val voiceActive by viewModel.voiceActive.collectAsState()
 
@@ -127,7 +127,7 @@ fun MainScreen(viewModel: MainViewModel, onSettings: () -> Unit) {
             // Content
             when (viewMode) {
                 MainViewModel.ViewMode.TIMELINE -> TimelineScreen(viewModel)
-                MainViewModel.ViewMode.SUMMARY -> SummaryScreen(summaryMarkdown = summary)
+                MainViewModel.ViewMode.SUMMARY -> SummaryScreen(viewModel = viewModel)
             }
         }
 

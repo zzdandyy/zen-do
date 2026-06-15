@@ -53,6 +53,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ─── Activity: Timeline ─────────────────────
 
+    private val _viewMode = MutableStateFlow(ViewMode.TIMELINE)
+    val viewMode: StateFlow<ViewMode> = _viewMode
+
+    fun toggleView() { _viewMode.value = if (_viewMode.value == ViewMode.TIMELINE) ViewMode.SUMMARY else ViewMode.TIMELINE }
+
     private val _activityBlocks = MutableStateFlow<List<TimelineBlock>>(emptyList())
     val activityBlocks: StateFlow<List<TimelineBlock>> = _activityBlocks
 
