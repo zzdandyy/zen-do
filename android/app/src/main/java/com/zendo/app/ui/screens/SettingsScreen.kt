@@ -9,8 +9,11 @@ import android.os.Process
 import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -19,22 +22,29 @@ import com.zendo.app.config.AppConfig
 import com.zendo.app.ui.theme.*
 
 @Composable
-fun SettingsScreen(modifier: Modifier = Modifier) {
+fun SettingsScreen(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
     val context = LocalContext.current
 
     Column(
         modifier = modifier.fillMaxSize().padding(16.dp),
     ) {
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineMedium,
-            color = TextPrimary,
-            modifier = Modifier.padding(bottom = 24.dp),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 24.dp)) {
+            if (onBack != null) {
+                TextButton(onClick = onBack) {
+                    Text("← 返回", color = Amber)
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                color = TextPrimary,
+            )
+        }
 
         // Permission status
         Card(
-            colors = CardDefaults.cardColors(containerColor = SurfaceVariant),
+            colors = CardDefaults.cardColors(containerColor = Elevated),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -64,7 +74,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(12.dp))
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = SurfaceVariant),
+            colors = CardDefaults.cardColors(containerColor = Elevated),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -78,7 +88,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(12.dp))
 
         Card(
-            colors = CardDefaults.cardColors(containerColor = SurfaceVariant),
+            colors = CardDefaults.cardColors(containerColor = Elevated),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -98,7 +108,7 @@ private fun permissionItem(context: Context, label: String, permission: String?)
     Text(
         text = "• $label: ${if (granted) "✓" else "✗"}",
         style = MaterialTheme.typography.bodyMedium,
-        color = if (granted) SuccessGreen else ErrorRed,
+        color = if (granted) Green else Red,
         modifier = Modifier.padding(vertical = 2.dp),
     )
 }
@@ -109,7 +119,7 @@ private fun specialPermissionItem(context: Context, label: String, action: Strin
     Text(
         text = "• $label: ${if (isGranted) "✓" else "✗"} (tap to open settings)",
         style = MaterialTheme.typography.bodyMedium,
-        color = if (isGranted) SuccessGreen else ErrorRed,
+        color = if (isGranted) Green else Red,
         modifier = Modifier
             .padding(vertical = 2.dp)
             .clickable {

@@ -2,21 +2,35 @@ package com.zendo.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Dark theme palette
-val Deep = Color(0xFF0A0A0F)
-val Surface = Color(0xFF13131A)
-val SurfaceVariant = Color(0xFF1C1C26)
-val Border = Color(0xFF2A2A3A)
+// ─── Warm Light Theme ───────────────────────────
 
-val Accent = Color(0xFF5B8DEF)
-val AiPurple = Color(0xFFAF52DE)
-val VoiceCyan = Color(0xFF40C8E0)
-val CommandOrange = Color(0xFFF0A040)
-val GitGreen = Color(0xFF40C880)
+val PageBg = Color(0xFFFBF7F0)
+val CardBg = Color(0xFFFFFFFF)
+val CardHover = Color(0xFFF5F0E8)
+val Elevated = Color(0xFFF0EBE2)
+val BorderSubtle = Color(0xFFE8E0D5)
+val BorderStrong = Color(0xFFD4C9B8)
 
-val TextPrimary = Color(0xFFEEEEF0)
-val TextSecondary = Color(0xFF9999A0)
-val TextMuted = Color(0xFF606070)
+val TextPrimary = Color(0xFF3D3226)
+val TextSecondary = Color(0xFF8C7B6B)
+val TextMuted = Color(0xFFB8A99A)
 
-val ErrorRed = Color(0xFFE05555)
-val SuccessGreen = Color(0xFF40C880)
+val Amber = Color(0xFFD4873A)
+val WarmBrown = Color(0xFF964B1E)
+val AiPurple = Color(0xFF7C5CBF)
+val Green = Color(0xFF5D8A5E)
+val Orange = Color(0xFFE08B4A)
+val Red = Color(0xFFC4544E)
+val Cyan = Color(0xFF4A9EA8)
+val Blue = Color(0xFF6B8EB5)
+
+// ─── Dark Theme (system preference) ──────────────
+
+val DarkBg = Color(0xFF2C2824)
+val DarkCard = Color(0xFF383430)
+val DarkElevated = Color(0xFF443F3A)
+val DarkBorder = Color(0xFF524C46)
+
+val DarkTextPrimary = Color(0xFFEBE5DB)
+val DarkTextSecondary = Color(0xFFA99C8C)
+val DarkTextMuted = Color(0xFF7A6F62)

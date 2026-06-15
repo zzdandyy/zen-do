@@ -18,8 +18,8 @@ import kotlinx.serialization.json.jsonPrimitive
 @Composable
 fun EventCard(event: Event, modifier: Modifier = Modifier) {
     val dotColor = when (event.source) {
-        "mobile" -> VoiceCyan
-        "desktop" -> Accent
+        "mobile" -> Cyan
+        "desktop" -> Amber
         "server" -> AiPurple
         else -> TextMuted
     }

@@ -26,7 +26,7 @@ fun VoiceOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Deep.copy(alpha = 0.95f))
+                    .background(DarkBg.copy(alpha = 0.95f))
                     .clickable { onToggle() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -35,13 +35,13 @@ fun VoiceOverlay(
                         modifier = Modifier
                             .size(120.dp)
                             .clip(CircleShape)
-                            .background(VoiceCyan.copy(alpha = 0.2f)),
+                            .background(Cyan.copy(alpha = 0.2f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Default.Mic,
                             contentDescription = "Recording",
-                            tint = VoiceCyan,
+                            tint = Cyan,
                             modifier = Modifier.size(48.dp),
                         )
                     }
@@ -49,7 +49,7 @@ fun VoiceOverlay(
                     Text(
                         text = "Listening...",
                         style = MaterialTheme.typography.titleLarge,
-                        color = VoiceCyan,
+                        color = Cyan,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -68,7 +68,7 @@ fun VoiceOverlay(
                 .padding(24.dp)
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(if (isActive) VoiceCyan else SurfaceVariant)
+                .background(if (isActive) Cyan else Elevated)
                 .clickable { onToggle() },
             contentAlignment = Alignment.Center,
         ) {
