@@ -27,8 +27,9 @@ fun SummaryScreen(
     val loading by viewModel.summaryLoading.collectAsState()
     val period by viewModel.summaryPeriod.collectAsState()
 
-    LaunchedEffect(Unit) {
-        if (summary == null) viewModel.loadSummary()
+    val currentDate by viewModel.currentDate.collectAsState()
+    LaunchedEffect(currentDate, period) {
+        viewModel.loadSummary()
     }
 
     Column(

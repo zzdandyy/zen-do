@@ -1,7 +1,8 @@
 package com.zendo.app.navigation
 
 import androidx.compose.animation.*
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
@@ -10,8 +11,12 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.zendo.app.ui.theme.*
+import java.time.LocalDate
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -39,8 +44,47 @@ fun NavGraph(viewModel: MainViewModel) {
     val currentRoute = backStackEntry?.destination?.route ?: "home"
     val showBottomBar = tabs.any { it.route == currentRoute }
 
+    val currentDate by viewModel.currentDate.collectAsState()
+
     Scaffold(
         containerColor = PageBg,
+        topBar = {
+            if (showBottomBar) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(PageBg)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = {
+                        val newDate = currentDate.minusDays(1)
+                        viewModel.loadDay(newDate)
+                        viewModel.loadHome()
+                    }) { Text("<", color = Amber) }
+                    TextButton(onClick = {
+                        viewModel.loadDay(LocalDate.now())
+                        viewModel.loadHome()
+                    }) {
+                        Text(
+                            when {
+                                currentDate == LocalDate.now() -> "今天"
+                                currentDate == LocalDate.now().minusDays(1) -> "昨天"
+                                else -> "${currentDate.monthValue}月${currentDate.dayOfMonth}日"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                        )
+                    }
+                    TextButton(onClick = {
+                        val newDate = currentDate.plusDays(1)
+                        viewModel.loadDay(newDate)
+                        viewModel.loadHome()
+                    }) { Text(">", color = Amber) }
+                }
+            }
+        },
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar(

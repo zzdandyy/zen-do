@@ -32,6 +32,7 @@
     serverUrl: localStorage.getItem('zendo_server') || window.ZENDO_API_URL || 'http://localhost:8765',
     currentDate: new Date().toISOString().slice(0,10), loading: false, error: null, connected: false,
     intervals: [], summaryText: '', overviewData: null, insights: [],
+    summaryType: 'day', // day | week | month
   };
 
   const D = id => document.getElementById(id);
@@ -44,6 +45,9 @@
     D('btnNext').onclick = () => changeDate(1);
     D('dateTitle').onclick = () => { state.currentDate = new Date().toISOString().slice(0,10); refresh(); };
     D('btnGenSummary').onclick = genSummary;
+    D('btnSummaryDay').onclick = () => switchSummary('day');
+    D('btnSummaryWeek').onclick = () => switchSummary('week');
+    D('btnSummaryMonth').onclick = () => switchSummary('month');
     updateDateLabel();
     await checkHealth();
     await refresh();
@@ -84,16 +88,21 @@
     } catch (_) { state.insights = []; }
   }
 
+  function switchSummary(type) {
+    state.summaryType = type;
+    ['btnSummaryDay','btnSummaryWeek','btnSummaryMonth'].forEach(id => D(id).classList.remove('active'));
+    D('btnSummary' + type.charAt(0).toUpperCase() + type.slice(1)).classList.add('active');
+    loadSummary();
+  }
+
   async function loadSummary() {
-    const daily = state.intervals.find(e => false); // placeholder; daily summary loaded separately
-    // Find daily summary from overview or load separately
-    const allEvents = await api(`/events/default?limit=200`);
-    const dailyEvent = (allEvents.events || []).find(e =>
-      e.event_type === 'ai.summary.daily' && (e.timestamp || '').startsWith(state.currentDate)
-    );
-    if (dailyEvent) {
+    const typeMap = { day: 'ai.summary.daily', week: 'ai.summary.weekly', month: 'ai.summary.monthly' };
+    const eventType = typeMap[state.summaryType];
+    const allEvents = await api(`/events/default?type=${eventType}&limit=5`);
+    const match = (allEvents.events || []).find(e => (e.timestamp || '').startsWith(state.currentDate));
+    if (match) {
       try {
-        const raw = typeof dailyEvent.raw_data === 'string' ? JSON.parse(dailyEvent.raw_data) : dailyEvent.raw_data;
+        const raw = typeof match.raw_data === 'string' ? JSON.parse(match.raw_data) : match.raw_data;
         state.summaryText = (raw.summary || '').trim();
       } catch (_) { state.summaryText = ''; }
     } else { state.summaryText = ''; }
@@ -211,13 +220,15 @@
   function renderSummary() {
     const el = D('summaryContent'), actions = D('summaryActions');
     if (state.loading) { el.innerHTML = Array(3).fill('<div class="skeleton"></div>').join(''); actions.style.display = 'none'; return; }
+    const labels = { day: '每日总结', week: '周报', month: '月报' };
+    const emptyLabels = { day: '暂无总结<br>将在凌晨自动生成', week: '暂无周报<br>将在周一自动生成', month: '暂无月报<br>将在月初自动生成' };
     if (state.summaryText) {
       el.innerHTML = '<div class="summary-body">' + md(state.summaryText) + '</div>';
       actions.style.display = 'none';
     } else {
-      el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') + '<br>' +
-        (state.currentDate === new Date().toISOString().slice(0,10) ? '今天的总结尚未生成<br>将在凌晨自动生成' : '暂无总结') + '</div>';
-      actions.style.display = 'block';
+      el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') + '<br>' + (emptyLabels[state.summaryType] || '暂无') + '</div>';
+      // Only show manual trigger for daily
+      actions.style.display = state.summaryType === 'day' ? 'block' : 'none';
     }
   }
 

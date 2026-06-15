@@ -25,8 +25,9 @@ fun TimelineScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
     val blocks by viewModel.activityBlocks.collectAsState()
     val loading by viewModel.activityLoading.collectAsState()
     val hourEvents by viewModel.hourEvents.collectAsState()
+    val currentDate by viewModel.currentDate.collectAsState()
 
-    LaunchedEffect(Unit) { viewModel.loadActivity(reset = true) }
+    LaunchedEffect(currentDate) { viewModel.loadActivity(reset = true) }
 
     if (blocks.isEmpty() && !loading) {
         Box(modifier = modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
