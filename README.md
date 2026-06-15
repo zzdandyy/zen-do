@@ -36,8 +36,12 @@ Android App ──── WSS ──── Cloud Server ──── WSS ──�
 ### 🤖 AI Analysis
 | Feature | Frequency | Description |
 |---------|-----------|-------------|
-| Interval Summary | Every 2 hours | 150-word snapshot of recent activity |
+| AI Overview | On-demand | 2-3 sentence daily overview with structured stat cards |
+| Interval Summary | Every 1 hour | Short activity snapshot for each hour block |
 | Daily Summary | Midnight | Full Markdown daily report with timeline narrative |
+| Weekly Summary | Monday 00:05 | Weekly trends, highlights, comparisons |
+| Monthly Summary | 1st 00:10 | Monthly aggregation from weekly summaries |
+| Insights | After daily summary | 2-5 actionable observations with suggestions |
 | Voice Parsing | Real-time | Extracts todos, consumptions, notes, commands from voice |
 
 ## Requirements
@@ -90,9 +94,10 @@ zendo/
 │       ├── service/           ForegroundService, NotificationListener
 │       ├── data/              Room DB, WebSocket client, Event model
 │       ├── viewmodel/         MainViewModel
-│       ├── ui/                Timeline, Summary, Settings
+│       ├── ui/                HomeScreen (今日), TimelineScreen (活动), SummaryScreen (总结), SettingsScreen
+│       ├── navigation/        NavGraph (bottom tab bar)
 │       └── config/            AppConfig (server URL + user ID)
-├── docs/                      PRD + Architecture + UI Design
+├── docs/                      UI design docs + current state snapshot
 ├── deploy/                    Docker + nginx deploy scripts
 ├── Makefile
 └── CLAUDE.md
@@ -104,11 +109,17 @@ zendo/
 |--------|------|-------------|
 | WS | `/ws/{user_id}/{device_type}` | Device WebSocket (mobile/desktop) |
 | GET | `/ping` | Health check |
-| GET | `/events/{user_id}` | Query events |
+| GET | `/events/{user_id}?limit=50&cursor=` | Cursor-paginated events |
+| GET | `/overview/{user_id}?date=` | AI-generated daily overview + stat cards |
+| GET | `/stats/{user_id}?period=&with_insights=` | Aggregated statistics |
 | POST | `/summary/{user_id}/{date}` | Trigger daily summary (YYYY-MM-DD) |
 | POST | `/parse-voice/{user_id}` | Trigger voice parsing |
 | POST | `/audio/{user_id}` | Upload audio file |
 | POST | `:19199/event` | Desktop agent hook/browser receiver |
+
+## UI Design
+
+Three-column dashboard (desktop) / 4-tab navigation (Android). Lucide SVG icons, glassmorphism, dark mode, cursor pagination, AI overview with clickable stat cards. See `docs/ui-3.0-design.md` for full technical spec.
 
 ## Deployment
 

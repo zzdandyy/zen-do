@@ -48,8 +48,10 @@ cd android && ./gradlew assembleDebug  # Build Android APK alone
 - `server/store.py` — SQLite event store (WAL mode, aiosqlite)
 - `server/scheduler.py` — Cron scheduler (daily + interval + hourly tasks)
 - `server/ai/client.py` — DeepSeek LLM client (Anthropic-compatible API, 2 models)
+- `server/stats.py` — Event aggregation: steps, coding minutes, spending, screen time, sleep, top apps, etc.
 - `server/ai/summarizer.py` — Event→markdown summary (`_format_events_for_prompt()` handles 40+ event types)
 - `server/ai/voice_parser.py` — Transcript → todos/consumptions/commands/notes
+- `server/ai/insights.py` — Compare today vs yesterday stats, generate 2-5 observations
 
 ### Desktop Agent
 - `desktop-agent/main.py` — Agent orchestrator, wires all monitors
@@ -63,7 +65,10 @@ cd android && ./gradlew assembleDebug  # Build Android APK alone
 - `desktop-agent/installer.py` — Git hooks (post-commit/post-checkout/post-merge) + shell command hook
 - `desktop-agent/tray.py` — System tray icon with "Z" logo, connected/disconnected status, Open/Edit/Quit menu
 - `desktop-agent/config.py` — Pydantic config model with defaults
-- `desktop-agent/web/` — Web UI SPA (timeline + summary views)
+- `desktop-agent/web/` — Web UI SPA: three-column dashboard (daily summary 40% / activity timeline 35% / overview+insights 25%)
+  - Lucide SVG icons via CDN (no build step), glassmorphism topbar, dark mode via `prefers-color-scheme`
+  - Snapshot/All toggle, cursor-paginated timeline, AI overview with clickable stat cards
+  - Manual summary trigger button
 
 ### Browser Extension
 - `browser-extension/background.js` — Tab visit + idle tracking, sends to desktop agent :19199
@@ -75,7 +80,8 @@ cd android && ./gradlew assembleDebug  # Build Android APK alone
 - `android/.../service/ForegroundService.kt` — Foreground service, registers all 18 collectors
 - `android/.../service/NotificationListener.kt` — Notification listener service
 - `android/.../collectors/` — 18 event collectors (see Event Catalog below)
-- `android/.../ui/screens/` — TimelineScreen, SummaryScreen, SettingsScreen, VoiceOverlay
+- `android/.../ui/screens/` — HomeScreen (今日: AI overview + cards + insights), TimelineScreen (活动: snapshot/all toggle + pagination + expandable blocks), SummaryScreen (总结: day/week/month tabs), SettingsScreen, VoiceOverlay
+- `android/.../navigation/NavGraph.kt` — Bottom nav: 今日 / 活动 / 总结 / 设置
 
 ## Server Data Flow
 
@@ -87,9 +93,21 @@ Device WS → hub.connect() → receive loop:
   HEARTBEAT    → ACK
 
 Scheduler:
-  every 2h    → _interval_summary_job() → generate_interval_summary()
+  every 1h    → _interval_summary_job() → generate_interval_summary()
   daily 0:00  → _daily_summary_job() → generate_daily_summary()
+  daily 0:05  → _weekly_summary_job() → generate_weekly_summary() (Monday-gated)
+  daily 0:10  → _monthly_summary_job() → generate_monthly_summary() (1st-gated)
 ```
+
+## REST API
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/events/{user_id}?limit=50&cursor=` | Cursor pagination, returns `next_cursor` |
+| GET | `/overview/{user_id}?date=` | AI overview text + structured stat cards (semantic icon IDs) |
+| GET | `/stats/{user_id}?period=&with_insights=` | Aggregated stats with optional AI insights |
+| POST | `/summary/{user_id}/{date}` | Trigger daily summary generation |
+| POST | `/parse-voice/{user_id}` | Trigger voice parsing |
 
 ## Complete Event Catalog
 
@@ -216,19 +234,30 @@ Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL v
 
 ## AI Prompt Design
 
-The summarizer (`server/ai/summarizer.py`) uses two prompts:
+### Summarizer (`server/ai/summarizer.py`)
 
 1. **SYSTEM_PROMPT** (daily summary) — Explains user is a commuting programmer, lists all 40+ event types in 10 categories, teaches temporal reasoning (commute/work/lunch/after-work patterns), instructs cross-device correlation (phone + desktop events together), and requests timeline narrative output.
 
-2. **INTERVAL_SYSTEM_PROMPT** (2h snapshot) — Shorter, time-aware (knows 6-9 is wake/commute, 9-12 is morning work, etc.), focuses on 1-2 sentence activity summary.
+2. **INTERVAL_SYSTEM_PROMPT** (1h snapshot) — Shorter, time-aware, focuses on 1-2 sentence activity summary per hour block.
 
-3. **`_format_events_for_prompt()`** — Converts each event row to a human-readable Chinese line with local time prefix (UTC+8). Battery values are multiplied by 100. Unknown types fall through to raw JSON. Also handles `ai.parsed` events for consumption/todo/note/command display.
+3. **WEEKLY_SYSTEM_PROMPT** — Aggregates 7 daily summaries into a weekly trend report.
+
+4. **MONTHLY_SYSTEM_PROMPT** — Aggregates weekly summaries into a monthly overview.
+
+5. **`_format_events_for_prompt()`** — Converts each event row to a human-readable Chinese line with local time prefix (UTC+8). Battery values are multiplied by 100. Unknown types fall through to raw JSON.
+
+### Insights (`server/ai/insights.py`)
+Generates 2-5 actionable observations by comparing today's stats with yesterday's. Each insight has type (health/work/consumption/anomaly/achievement), level (info/warning/praise), title, detail, and optional suggestion.
+
+### Overview (`server/main.py` — `get_overview`)
+Calls FAST_MODEL with today's vs yesterday's stats to produce a 2-3 sentence warm Chinese overview. Returns structured stat cards with comparison data. Falls back to cards-only if no API key.
 
 Key design decisions:
 - Prompts include user context (programmer, commutes) so AI understands behavioral patterns
 - Timestamps converted to Beijing time (UTC+8) before reaching AI
 - System prompt explicitly tells AI to extract consumption from payment-app notifications
-- Voice/text parsing uses a separate fast model (deepseek-v4-flash), summaries use pro model
+- Voice/text/overview use fast model (deepseek-v4-flash), summaries use pro model (deepseek-v4-pro)
+- DeepSeek thinking must be disabled via `"thinking": {"type": "disabled"}`
 
 ## Config
 
