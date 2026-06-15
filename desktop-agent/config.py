@@ -21,8 +21,14 @@ class Config(BaseModel):
     pairing_secret: str = "zendo-dev-secret-change-me"
     http_port: int = 19199
     db_path: str = str(Path.home() / ".zendo" / "agent.db")
-    watch_paths: list[str] = [str(Path.home())]
-    git_scan_paths: list[str] = [str(Path.home() / "projects"), str(Path.home() / "code")]
+    watch_paths: list[str] = [
+        str(Path.home() / "code"),
+        str(Path.home() / "projects"),
+    ]
+    git_scan_paths: list[str] = [
+        str(Path.home() / "code"),
+        str(Path.home() / "projects"),
+    ]
 
     @classmethod
     def load(cls, path: str | None = None) -> "Config":

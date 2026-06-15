@@ -25,8 +25,8 @@ Android App ──── WSS ──── Cloud Server ──── WSS ──�
 make install      # Install Python deps
 make run-server   # Start server on :8765
 make run-agent    # Start desktop agent (tray icon + web UI :19199)
-make build-agent  # Package desktop agent as macOS .app
 make test         # Run all tests
+./build.sh        # Build all distributables (APK + .app + Docker image)
 ```
 
 ## Project Structure
@@ -150,9 +150,12 @@ object AppConfig {
 Build the APK:
 
 ```bash
-cd android && ./gradlew assembleDebug
+./build.sh              # all platforms
+cd android && ./gradlew assembleDebug    # APK only
 # output: app/build/outputs/apk/debug/app-debug.apk
 ```
+
+On first launch, grant the requested permissions (location, activity, bluetooth, phone, SMS, microphone, notifications) for full event collection. Usage Stats and Notification access must be enabled manually in Settings.
 
 ## Desktop App Packaging
 

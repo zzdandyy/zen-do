@@ -2,3 +2,11 @@
 # Production: set server_url to "wss://yuyuyu.uno"
 server_url: "ws://localhost:8765"
 user_id: "default"
+# Directories to watch for file edits (FileWatcher)
+watch_paths:
+  - "~/code"
+  - "~/projects"
+# Directories to scan for git repos (hook installer)
+git_scan_paths:
+  - "~/code"
+  - "~/projects"

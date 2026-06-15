@@ -22,6 +22,7 @@ Three endpoints: **Android App** (event collection + timeline) ↔ **Cloud Serve
 - **Single user first** — no multi-tenancy until it's needed
 - **Server is a dumb pipe + smart brain** — relay is simple, AI is where intelligence lives
 - **DeepSeek thinking must be disabled** — API calls include `"thinking": {"type": "disabled"}` or DeepSeek returns thinking blocks instead of text
+- **Android collectors silently fail without permissions** — each collector catches SecurityException on start() if its runtime permission is missing. MainActivity requests all standard runtime permissions on launch; Usage Stats and Notification Listener must be enabled in system Settings
 
 ## Commands
 
@@ -32,8 +33,9 @@ make run-agent     # Start desktop agent (tray + web UI :19199)
 make test          # Run all tests
 make test-ai       # AI pipeline only (mock if no API key)
 make setup-hooks   # Install git + shell hooks
-make build         # Build all distributables → dist/
-make release        # Build + deploy server in one step
+make build         # Build all distributables → dist/  (= ./build.sh)
+make build-agent   # Package desktop agent as macOS .app
+make release       # Build + deploy server in one step
 bash deploy/deploy.sh  # Deploy server to production (Docker + nginx)
 cd android && ./gradlew assembleDebug  # Build Android APK alone
 ```
@@ -73,6 +75,8 @@ Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL v
 - `browser-extension/background.js` — Tab visit + idle tracking
 - `android/` — Android app (Kotlin + Compose)
 - `android/app/src/main/java/com/zendo/app/config/AppConfig.kt` — Android server URL + user ID config
+- `android/app/src/main/java/com/zendo/app/MainActivity.kt` — Activity entry point + runtime permission requests
+- `android/app/src/main/java/com/zendo/app/ui/screens/SettingsScreen.kt` — Settings UI + permission status shortcuts
 
 ## Server Data Flow
 

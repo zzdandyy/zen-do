@@ -48,10 +48,24 @@ class HttpServer:
         await site.start()
         logger.info(f"Web UI: http://127.0.0.1:{self.config.http_port}")
 
+    def _rest_api_url(self) -> str:
+        url = self.config.server_url
+        url = url.replace("ws://", "http://").replace("wss://", "https://")
+        if not url.startswith("http://localhost") and not url.startswith("http://127."):
+            if not url.endswith("/zen-do/api"):
+                url = url.rstrip("/") + "/zen-do/api"
+        return url
+
     async def _handle_index(self, request: web.Request) -> web.Response:
         index = WEB_DIR / "index.html"
         if index.exists():
-            return web.FileResponse(index)
+            html = index.read_text()
+            api_url = self._rest_api_url()
+            html = html.replace(
+                '<script src="assets/app.js"></script>',
+                f'<script>window.ZENDO_API_URL = "{api_url}";</script>\n<script src="assets/app.js"></script>',
+            )
+            return web.Response(text=html, content_type="text/html; charset=utf-8")
         return web.Response(text="Zendo Agent — Web UI not found", status=404)
 
     async def _handle_ping(self, request: web.Request) -> web.Response:

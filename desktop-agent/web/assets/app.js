@@ -35,7 +35,7 @@ const EVENT_LABELS = {
 // ─── State ──────────────────────────────────────
 
 const state = {
-  serverUrl: localStorage.getItem('zendo_server') || 'http://localhost:8765',
+  serverUrl: localStorage.getItem('zendo_server') || window.ZENDO_API_URL || 'http://localhost:8765',
   events: [],
   currentDate: new Date().toISOString().slice(0, 10),
   view: 'timeline',
