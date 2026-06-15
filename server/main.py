@@ -496,10 +496,14 @@ async def get_overview(user_id: str, date: str | None = None):
 
 @app.get("/events/{user_id}/hour")
 async def get_events_hour(user_id: str, date: str, hour: int, limit: int = 100):
-    """Get raw events for a specific hour (UTC+8). Used for snapshot detail expansion."""
+    """Get raw events for a specific hour (UTC+8)."""
     zone = timezone(timedelta(hours=8))
-    start = f"{date}T{hour:02d}:00:00+08:00"
-    end = f"{date}T{hour:02d}:59:59+08:00"
+    utc_zone = timezone.utc
+    # Convert Beijing time range to UTC for SQLite comparison
+    beijing_start = datetime.fromisoformat(f"{date}T{hour:02d}:00:00").replace(tzinfo=zone)
+    beijing_end = datetime.fromisoformat(f"{date}T{hour:02d}:59:59").replace(tzinfo=zone)
+    start = beijing_start.astimezone(utc_zone).isoformat()
+    end = beijing_end.astimezone(utc_zone).isoformat()
     rows = await store.query_range(user_id, start=start, end=end, limit=limit)
     return {"events": rows, "hour": hour, "date": date}
 
