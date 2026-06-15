@@ -32,7 +32,24 @@ make run-agent     # Start desktop agent (tray + web UI :19199)
 make test          # Run all tests
 make test-ai       # AI pipeline only (mock if no API key)
 make setup-hooks   # Install git + shell hooks
+bash deploy/deploy.sh  # Deploy server to production (Docker + nginx)
 ```
+
+## Deployment
+
+Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL via Let's Encrypt).
+
+**Production URLs:**
+- REST API: `https://yuyuyu.uno/zen-do/api/{path}`
+- WebSocket: `wss://yuyuyu.uno/ws/{user_id}/{device_type}`
+- Health: `https://yuyuyu.uno/zen-do/api/ping`
+
+**Key paths (on server):**
+- Nginx locations: `/root/docker-apps/nginx/conf.d/locations/zen-do.*.conf`
+- Repo deploy configs: `deploy/nginx/zen-do.api.conf`, `deploy/nginx/zen-do.ws.conf`
+- Docker volume `zen-do-data` mounted at `/data` for SQLite persistence
+
+**Env vars take precedence over config.yaml keys.** All `ZENDO_*` env vars override corresponding config fields (e.g. `ZENDO_PORT=8765` overrides `port` in yaml). `ANTHROPIC_API_KEY` is passed through to the AI client.
 
 ## Key Files
 

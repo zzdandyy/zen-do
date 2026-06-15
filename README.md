@@ -73,17 +73,50 @@ zendo/
 | POST | `/parse-voice/{user_id}` | Trigger voice parsing |
 | POST | `:19199/event` | Desktop agent hook receiver |
 
+## Deployment
+
+```bash
+bash deploy/deploy.sh
+```
+
+The script builds a Docker image, starts the container on port 8765, and installs nginx configs for the existing nginx reverse proxy.
+
+### Production URLs
+
+| Protocol | URL |
+|----------|-----|
+| REST API | `https://yuyuyu.uno/zen-do/api/` |
+| WebSocket | `wss://yuyuyu.uno/ws/{user_id}/{device_type}` |
+| Health | `https://yuyuyu.uno/zen-do/api/ping` |
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ZENDO_HOST` | `0.0.0.0` | Bind address |
+| `ZENDO_PORT` | `8765` | Listen port |
+| `ZENDO_DB_PATH` | `/data/zendo.db` | SQLite database path |
+| `ZENDO_USER_ID` | `default` | User identifier |
+| `ANTHROPIC_API_KEY` | — | DeepSeek API key (passed through to AI client) |
+
+All `ZENDO_*` vars map to config.yaml keys, with env vars taking precedence.
+
+### Desktop Agent Production Config
+
+Set `~/.zendo/agent.yaml`:
+```yaml
+server_url: "wss://yuyuyu.uno"
+user_id: "default"
+```
+
 ## Configuration
 
-Server reads `server/config.yaml` (gitignored):
+Server reads `server/config.yaml` (gitignored). All keys can be overridden by `ZENDO_*` env vars:
 ```yaml
 host: "0.0.0.0"
 port: 8765
 db_path: "data/zendo.db"
 user_id: "default"
-ai:
-  api_key: "sk-..."
-  base_url: "https://api.deepseek.com/anthropic"
 ```
 
 Desktop agent reads `~/.zendo/agent.yaml` or `desktop-agent/agent.yaml` (optional, defaults work).

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import yaml
@@ -12,8 +13,15 @@ class Config(BaseModel):
     user_id: str = "default"
 
     @classmethod
-    def load(cls, path: str = "config.yaml") -> "Config":
+    def load(cls, path: str | None = None) -> "Config":
+        if path is None:
+            path = os.getenv("ZENDO_CONFIG", "config.yaml")
+        data: dict = {}
         if Path(path).exists():
             data = yaml.safe_load(Path(path).read_text()) or {}
-            return cls(**data)
-        return cls()
+        # Env vars take precedence over config file
+        for key in ("host", "port", "db_path", "pairing_secret", "user_id"):
+            env_val = os.getenv(f"ZENDO_{key.upper()}")
+            if env_val is not None:
+                data[key] = type(getattr(cls, key, str))(env_val)
+        return cls(**data)
