@@ -70,6 +70,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _snapshotOnly = MutableStateFlow(false)
     val snapshotOnly: StateFlow<Boolean> = _snapshotOnly
 
+    private val _hourEvents = MutableStateFlow<Map<String, List<RawEventItem>>>(emptyMap())
+    val hourEvents: StateFlow<Map<String, List<RawEventItem>>> = _hourEvents
+
     // ─── Summary ────────────────────────────────
 
     private val _summaryMarkdown = MutableStateFlow<String?>(null)

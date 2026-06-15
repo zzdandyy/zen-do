@@ -88,7 +88,7 @@ fun TimelineScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(getIconById(evt.icon), null, modifier = Modifier.size(14.dp), tint = TextMuted)
+                                        Icon(getIconById(evt.icon), contentDescription = null, modifier = Modifier.size(14.dp), tint = TextMuted)
                                         Spacer(Modifier.width(8.dp))
                                         Text(evt.title, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = TextSecondary,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
