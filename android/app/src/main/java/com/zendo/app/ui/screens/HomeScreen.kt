@@ -20,11 +20,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zendo.app.ui.theme.*
 import kotlinx.coroutines.flow.StateFlow
 
+data class TimelineBlock(
+    val hour: String,
+    val summary: String?,
+    val rawEvents: List<RawEventItem>,
+)
+data class RawEventItem(
+    val icon: String,
+    val title: String,
+    val time: String,
+)
 data class HomeStats(
     val steps: Int = 0,
     val codingMinutes: Double = 0.0,
@@ -57,11 +68,13 @@ fun HomeScreen(
     stats: StateFlow<HomeStats?>,
     insights: StateFlow<List<Insight>>,
     aiSummary: StateFlow<String>,
+    events: StateFlow<List<TimelineBlock>>,
     onRefresh: () -> Unit,
 ) {
     val s by stats.collectAsState()
     val ins by insights.collectAsState()
     val ai by aiSummary.collectAsState()
+    val blocks by events.collectAsState()
 
     Column(
         modifier = Modifier
@@ -81,6 +94,21 @@ fun HomeScreen(
         // AI Summary Card
         if (ai.isNotBlank()) {
             AiNarrativeCard(ai)
+            Spacer(Modifier.height(16.dp))
+        }
+
+        // Activity Timeline
+        if (blocks.isNotEmpty()) {
+            Text(
+                "活动",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextMuted,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            blocks.forEach { block ->
+                TimelineBlockCard(block)
+                Spacer(Modifier.height(6.dp))
+            }
             Spacer(Modifier.height(16.dp))
         }
 
@@ -205,6 +233,88 @@ private fun InsightCard(insight: Insight) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TimelineBlockCard(block: TimelineBlock) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Card(
+        shape = RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(containerColor = CardBg),
+        border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            // Hour header
+            Text(
+                text = "${block.hour}:00",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+
+            if (block.summary != null) {
+                // Interval summary + expandable raw events
+                Text(
+                    text = block.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(
+                        text = if (expanded) "▾ 收起 ${block.rawEvents.size} 条事件" else "▸ 查看 ${block.rawEvents.size} 条事件",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                    )
+                }
+                if (expanded) {
+                    Divider(color = BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+                    block.rawEvents.forEach { evt ->
+                        RawEventRow(evt)
+                    }
+                }
+            } else {
+                // No summary — show raw events directly
+                block.rawEvents.forEach { evt ->
+                    RawEventRow(evt)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RawEventRow(evt: RawEventItem) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(evt.icon, fontSize = 12.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = evt.title,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = evt.time,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted,
+        )
     }
 }
 

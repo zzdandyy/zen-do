@@ -9,45 +9,64 @@
 </head>
 <body>
 
-<div class="app-container" id="app">
+<div class="app" id="app">
   <!-- Top Bar -->
-  <div class="topbar">
+  <header class="topbar">
     <span class="topbar-brand">Zendo</span>
+    <div class="topbar-date">
+      <button id="btnPrev" class="btn-icon" title="前一天">←</button>
+      <span class="date-label" id="dateTitle">今天</span>
+      <button id="btnNext" class="btn-icon" title="后一天">→</button>
+    </div>
     <div class="topbar-status">
       <span class="status-dot" id="statusDot"></span>
-      <span id="statusText">连接中...</span>
+      <span class="status-text" id="statusText">连接中…</span>
     </div>
-  </div>
+  </header>
 
-  <!-- Date Bar -->
-  <div class="datebar">
-    <div class="date-nav">
-      <button id="btnPrev" title="前一天">←</button>
-      <span class="date-title" id="dateTitle"></span>
-      <button id="btnNext" title="后一天">→</button>
-      <button id="btnToday" style="font-size:12px;width:auto;padding:0 12px;">今天</button>
-    </div>
-    <div class="view-toggle">
-      <button id="btnHome" class="active">首页</button>
-      <button id="btnTimeline">时间线</button>
-      <button id="btnSummary">总结</button>
-    </div>
-  </div>
+  <!-- Three Columns -->
+  <main class="columns">
+    <!-- Left: AI Summary (40%) -->
+    <section class="col col-left" id="colLeft">
+      <div class="col-head">
+        <span class="col-head-icon">✨</span>
+        <h2>每日总结</h2>
+      </div>
+      <div class="col-scroll" id="summaryContent">
+        <div class="empty-hint">加载中…</div>
+      </div>
+      <div class="col-actions" id="summaryActions" style="display:none">
+        <button id="btnGenSummary" class="btn-primary">生成总结</button>
+      </div>
+    </section>
 
-  <!-- Left Panel: Dashboard -->
-  <div class="left-panel" id="leftPanel">
-    <div class="section-title">今日概览</div>
-    <div id="statsGrid"></div>
-    <div id="aiNarrative"></div>
-    <div class="section-title">洞察</div>
-    <div id="insightsList"></div>
-  </div>
+    <!-- Center: Activity Timeline (35%) -->
+    <section class="col col-center" id="colCenter">
+      <div class="col-head">
+        <span class="col-head-icon">🕐</span>
+        <h2>活动</h2>
+        <span class="badge" id="eventCount"></span>
+      </div>
+      <div class="col-scroll" id="timelineContent">
+        <div class="empty-hint">加载中…</div>
+      </div>
+    </section>
 
-  <!-- Right Panel: Timeline / Summary -->
-  <div class="right-panel" id="rightPanel">
-    <div id="errorBanner" class="error-banner" style="display:none;"></div>
-    <div id="content"></div>
-  </div>
+    <!-- Right: Stats + Insights (25%) -->
+    <section class="col col-right" id="colRight">
+      <div class="col-head">
+        <span class="col-head-icon">📊</span>
+        <h2>概览</h2>
+      </div>
+      <div class="col-scroll">
+        <div id="statsGrid"></div>
+        <div id="notificationSources"></div>
+        <div class="section-divider"></div>
+        <div class="section-label">💡 洞察</div>
+        <div id="insightsList"></div>
+      </div>
+    </section>
+  </main>
 </div>
 
 <script src="assets/app.js"></script>

@@ -195,9 +195,9 @@ async def _monthly_summary_job():
 
 
 async def _interval_summary_job():
-    """Auto-generate a brief summary of the last 2 hours of events."""
+    """Auto-generate a brief summary of the last hour of events."""
     now = datetime.now(timezone.utc)
-    window_start = (now - timedelta(hours=2)).isoformat()
+    window_start = (now - timedelta(hours=1)).isoformat()
 
     window_events = await store.query_range(
         config.user_id, start=window_start, end=now.isoformat(), limit=500
@@ -238,7 +238,7 @@ async def _interval_summary_job():
 async def lifespan(app: FastAPI):
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     await store.init()
-    scheduler.every_interval(minutes=120, fn=_interval_summary_job, name="interval-summary")
+    scheduler.every_interval(minutes=60, fn=_interval_summary_job, name="interval-summary")
     scheduler.every_day(hour=0, minute=0, fn=_daily_summary_job, name="daily-summary")
     scheduler.every_day(hour=0, minute=5, fn=_weekly_summary_job, name="weekly-summary")
     scheduler.every_day(hour=0, minute=10, fn=_monthly_summary_job, name="monthly-summary")
