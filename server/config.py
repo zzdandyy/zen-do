@@ -20,8 +20,9 @@ class Config(BaseModel):
         if Path(path).exists():
             data = yaml.safe_load(Path(path).read_text()) or {}
         # Env vars take precedence over config file
-        for key in ("host", "port", "db_path", "pairing_secret", "user_id"):
+        _env_map = {"host": str, "port": int, "db_path": str, "pairing_secret": str, "user_id": str}
+        for key, typ in _env_map.items():
             env_val = os.getenv(f"ZENDO_{key.upper()}")
             if env_val is not None:
-                data[key] = type(getattr(cls, key, str))(env_val)
+                data[key] = typ(env_val)
         return cls(**data)
