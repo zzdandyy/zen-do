@@ -10,12 +10,19 @@ from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
-from ai.summarizer import generate_daily_summary, generate_interval_summary
+from ai.insights import generate_insights
+from ai.summarizer import (
+    generate_daily_summary,
+    generate_interval_summary,
+    generate_weekly_summary,
+    generate_monthly_summary,
+)
 from ai.voice_parser import parse_voice
 from config import Config
 from hub import WsHub
 from models import Message, MsgType, Sender
 from scheduler import Scheduler
+from stats import compute_stats
 from store import EventStore
 
 logger = logging.getLogger(__name__)
@@ -65,6 +72,127 @@ async def _daily_summary_job():
     await store.insert(config.user_id, summary_msg)
     logger.info(f"Daily summary generated ({len(day_events)} events, {len(summary)} chars)")
 
+    # Generate insights after daily summary
+    try:
+        day_start = f"{today}T00:00:00+08:00"
+        day_end = f"{today}T23:59:59+08:00"
+        day_evts = await store.query_range(config.user_id, start=day_start, end=day_end, limit=2000)
+        today_stats = compute_stats(day_evts)
+
+        yest_date = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        yest_start = f"{yest_date}T00:00:00+08:00"
+        yest_end = f"{yest_date}T23:59:59+08:00"
+        yest_evts = await store.query_range(config.user_id, start=yest_start, end=yest_end, limit=2000)
+        yest_stats = compute_stats(yest_evts)
+
+        insights = await generate_insights(today_stats, yest_stats)
+        if insights:
+            insight_msg = Message(
+                msg_id=str(uuid.uuid4()),
+                msg_type=MsgType.EVENT,
+                sender=Sender.SERVER,
+                timestamp=datetime.now(timezone.utc).isoformat(),
+                payload={
+                    "event_id": str(uuid.uuid4()),
+                    "event_type": "ai.insight",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "raw": {"date": today, "insights": insights},
+                },
+            )
+            await store.insert(config.user_id, insight_msg)
+            logger.info(f"Daily insights generated ({len(insights)} items)")
+    except Exception as e:
+        logger.error(f"Daily insights failed: {e}")
+
+
+async def _weekly_summary_job():
+    """Auto-generate weekly summary every Monday at 00:05."""
+    zone = timezone(timedelta(hours=8))
+    now = datetime.now(zone)
+    monday = now - timedelta(days=now.weekday())
+    week_label = f"{monday.strftime('%m/%d')}-{(monday + timedelta(days=6)).strftime('%m/%d')}"
+
+    # Collect daily summaries from this week
+    summaries = []
+    for i in range(7):
+        day = (monday + timedelta(days=i)).strftime("%Y-%m-%d")
+        day_start = f"{day}T00:00:00+08:00"
+        day_end = f"{day}T23:59:59+08:00"
+        day_evts = await store.query_range(config.user_id, start=day_start, end=day_end, limit=100)
+        # Find daily summary event for this day
+        for e in day_evts:
+            if e.get("event_type") == "ai.summary.daily":
+                raw = json.loads(e.get("raw_data", "{}")) if isinstance(e.get("raw_data"), str) else e.get("raw_data", {})
+                summaries.append(raw.get("summary", ""))
+                break
+
+    if len(summaries) < 2:
+        logger.info(f"Weekly summary skipped: only {len(summaries)} days with summaries")
+        return
+
+    try:
+        summary = await generate_weekly_summary(summaries, week_label)
+    except Exception as e:
+        logger.error(f"Weekly summary failed: {e}")
+        return
+
+    week_msg = Message(
+        msg_id=str(uuid.uuid4()),
+        msg_type=MsgType.EVENT,
+        sender=Sender.SERVER,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        payload={
+            "event_id": str(uuid.uuid4()),
+            "event_type": "ai.summary.weekly",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "raw": {"week": week_label, "summary": summary, "days_covered": len(summaries)},
+        },
+    )
+    await store.insert(config.user_id, week_msg)
+    logger.info(f"Weekly summary generated ({len(summaries)} days, {len(summary)} chars)")
+
+
+async def _monthly_summary_job():
+    """Auto-generate monthly summary on the 1st of each month at 00:10."""
+    zone = timezone(timedelta(hours=8))
+    now = datetime.now(zone)
+    first_day = now.replace(day=1)
+    month_label = now.strftime("%Y年%m月")
+
+    # Collect weekly summaries from this month
+    summaries = []
+    month_start = first_day.strftime("%Y-%m-%dT00:00:00+08:00")
+    all_evts = await store.query_range(config.user_id, start=month_start, limit=500)
+    for e in all_evts:
+        if e.get("event_type") == "ai.summary.weekly":
+            raw = json.loads(e.get("raw_data", "{}")) if isinstance(e.get("raw_data"), str) else e.get("raw_data", {})
+            summaries.append(raw.get("summary", ""))
+
+    if len(summaries) < 1:
+        logger.info("Monthly summary skipped: no weekly summaries")
+        return
+
+    try:
+        summary = await generate_monthly_summary(summaries, month_label)
+    except Exception as e:
+        logger.error(f"Monthly summary failed: {e}")
+        return
+
+    month_msg = Message(
+        msg_id=str(uuid.uuid4()),
+        msg_type=MsgType.EVENT,
+        sender=Sender.SERVER,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        payload={
+            "event_id": str(uuid.uuid4()),
+            "event_type": "ai.summary.monthly",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "raw": {"month": month_label, "summary": summary, "weeks_covered": len(summaries)},
+        },
+    )
+    await store.insert(config.user_id, month_msg)
+    logger.info(f"Monthly summary generated ({len(summaries)} weeks, {len(summary)} chars)")
+
 
 async def _interval_summary_job():
     """Auto-generate a brief summary of the last 2 hours of events."""
@@ -112,6 +240,8 @@ async def lifespan(app: FastAPI):
     await store.init()
     scheduler.every_interval(minutes=120, fn=_interval_summary_job, name="interval-summary")
     scheduler.every_day(hour=0, minute=0, fn=_daily_summary_job, name="daily-summary")
+    scheduler.every_day(hour=0, minute=5, fn=_weekly_summary_job, name="weekly-summary")
+    scheduler.every_day(hour=0, minute=10, fn=_monthly_summary_job, name="monthly-summary")
     yield
     scheduler.stop()
     await store.close()
@@ -132,6 +262,88 @@ async def ping():
 async def get_events(user_id: str, limit: int = 100, before: str | None = None):
     rows = await store.query(user_id, limit=limit, before=before)
     return {"events": rows}
+
+
+@app.get("/stats/{user_id}")
+async def get_stats(
+    user_id: str,
+    period: str = "today",
+    date: str | None = None,
+    with_insights: bool = False,
+):
+    """Get aggregated stats for a given period.
+
+    period: "today" | "yesterday" | "week" | "month" | "date"
+    date: required when period="date" (YYYY-MM-DD), used for "today"/"yesterday" offset
+    with_insights: also generate AI insights comparing with previous period
+    """
+    now = datetime.now(timezone.utc)
+    zone = timezone(timedelta(hours=8))
+    local_now = now.astimezone(zone)
+
+    if period == "today":
+        target_date = local_now.strftime("%Y-%m-%d")
+    elif period == "yesterday":
+        yesterday = local_now - timedelta(days=1)
+        target_date = yesterday.strftime("%Y-%m-%d")
+    elif period == "date" and date:
+        target_date = date
+    elif period == "week":
+        target_date = local_now.strftime("%Y-%m-%d")
+    elif period == "month":
+        target_date = local_now.strftime("%Y-%m-%d")
+    else:
+        return {"error": f"Invalid period: {period}"}, 400
+
+    # Fetch events
+    if period in ("today", "yesterday", "date"):
+        day_start = f"{target_date}T00:00:00+08:00"
+        day_end = f"{target_date}T23:59:59+08:00"
+        events = await store.query_range(user_id, start=day_start, end=day_end, limit=2000)
+        stats = compute_stats(events)
+        stats["date"] = target_date
+
+        yesterday_stats = None
+        if with_insights:
+            yest_date = (datetime.fromisoformat(target_date) - timedelta(days=1)).strftime("%Y-%m-%d")
+            yest_start = f"{yest_date}T00:00:00+08:00"
+            yest_end = f"{yest_date}T23:59:59+08:00"
+            yest_events = await store.query_range(user_id, start=yest_start, end=yest_end, limit=2000)
+            yesterday_stats = compute_stats(yest_events)
+            yesterday_stats["date"] = yest_date
+
+    elif period == "week":
+        # Monday of this week
+        weekday = local_now.weekday()
+        monday = local_now - timedelta(days=weekday)
+        week_start = monday.strftime("%Y-%m-%dT00:00:00+08:00")
+        events = await store.query_range(user_id, start=week_start, limit=5000)
+        stats = compute_stats(events)
+        stats["date"] = target_date
+        stats["week_start"] = monday.strftime("%Y-%m-%d")
+
+        yesterday_stats = None
+        if with_insights:
+            last_monday = monday - timedelta(days=7)
+            last_week_start = last_monday.strftime("%Y-%m-%dT00:00:00+08:00")
+            last_events = await store.query_range(user_id, start=last_week_start, end=week_start, limit=5000)
+            yesterday_stats = compute_stats(last_events)
+
+    elif period == "month":
+        month_start = local_now.replace(day=1).strftime("%Y-%m-%dT00:00:00+08:00")
+        events = await store.query_range(user_id, start=month_start, limit=10000)
+        stats = compute_stats(events)
+        stats["date"] = target_date
+        stats["month_start"] = month_start[:10]
+        yesterday_stats = None
+
+    result = {"period": period, "stats": stats}
+
+    if with_insights:
+        insights = await generate_insights(stats, yesterday_stats)
+        result["insights"] = insights
+
+    return result
 
 
 @app.post("/summary/{user_id}/{date}")

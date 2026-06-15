@@ -40,6 +40,163 @@ bash deploy/deploy.sh  # Deploy server to production (Docker + nginx)
 cd android && ./gradlew assembleDebug  # Build Android APK alone
 ```
 
+## Key Files
+
+### Server
+- `server/main.py` — FastAPI entry point, WS handler, REST API, lifespan (scheduler setup)
+- `server/hub.py` — WebSocket device pair connection hub
+- `server/store.py` — SQLite event store (WAL mode, aiosqlite)
+- `server/scheduler.py` — Cron scheduler (daily + interval + hourly tasks)
+- `server/ai/client.py` — DeepSeek LLM client (Anthropic-compatible API, 2 models)
+- `server/ai/summarizer.py` — Event→markdown summary (`_format_events_for_prompt()` handles 40+ event types)
+- `server/ai/voice_parser.py` — Transcript → todos/consumptions/commands/notes
+
+### Desktop Agent
+- `desktop-agent/main.py` — Agent orchestrator, wires all monitors
+- `desktop-agent/ws_client.py` — WebSocket client + offline queue
+- `desktop-agent/http_server.py` — Hook receiver + browser extension receiver + web UI server (:19199)
+- `desktop-agent/file_watcher.py` — File edit tracking (watchdog + .gitignore parsing + built-in ignore list)
+- `desktop-agent/system_watcher.py` — Screen lock/unlock detection (macOS Quartz + Linux logind)
+- `desktop-agent/activity_monitor.py` — Active window tracking (app name + window title + duration)
+- `desktop-agent/clipboard_monitor.py` — Clipboard text copy detection (pbpaste/xclip polling)
+- `desktop-agent/system_monitor.py` — WiFi SSID, CPU/RAM, Bluetooth devices, USB devices, media playback
+- `desktop-agent/installer.py` — Git hooks (post-commit/post-checkout/post-merge) + shell command hook
+- `desktop-agent/tray.py` — System tray icon with "Z" logo, connected/disconnected status, Open/Edit/Quit menu
+- `desktop-agent/config.py` — Pydantic config model with defaults
+- `desktop-agent/web/` — Web UI SPA (timeline + summary views)
+
+### Browser Extension
+- `browser-extension/background.js` — Tab visit + idle tracking, sends to desktop agent :19199
+- `browser-extension/manifest.json` — MV3, Chrome + Firefox support
+
+### Android
+- `android/.../config/AppConfig.kt` — Server URL + user ID config
+- `android/.../MainActivity.kt` — Activity entry point + runtime permission requests
+- `android/.../service/ForegroundService.kt` — Foreground service, registers all 18 collectors
+- `android/.../service/NotificationListener.kt` — Notification listener service
+- `android/.../collectors/` — 18 event collectors (see Event Catalog below)
+- `android/.../ui/screens/` — TimelineScreen, SummaryScreen, SettingsScreen, VoiceOverlay
+
+## Server Data Flow
+
+```
+Device WS → hub.connect() → receive loop:
+  EVENT        → store.insert() → ACK → (if voice/text: spawn ai parse)
+  COMMAND      → store.insert() → relay to desktop
+  COMMAND_RESULT → store.insert() → relay to mobile
+  HEARTBEAT    → ACK
+
+Scheduler:
+  every 2h    → _interval_summary_job() → generate_interval_summary()
+  daily 0:00  → _daily_summary_job() → generate_daily_summary()
+```
+
+## Complete Event Catalog
+
+### 📱 Android (29 event types)
+
+**Device State (10)**
+| Event Type | Collector | Data Fields |
+|-----------|-----------|-------------|
+| `android.device.boot` | DeviceState | boot_time_ms |
+| `android.device.shutdown` | DeviceState | — |
+| `android.device.screen_on` | DeviceState | — |
+| `android.device.screen_off` | DeviceState | — |
+| `android.device.unlock` | DeviceState | — |
+| `android.device.battery` | DeviceState | level, charging, charger_type, temperature_celsius, health |
+| `android.device.power_connected` | DeviceState | — |
+| `android.device.power_disconnected` | DeviceState | — |
+| `android.device.brightness` | SystemSettings | level, max, auto |
+| `android.device.dnd_changed` | SystemSettings | mode (all/priority/none/alarms) |
+
+**Network (8)**
+| Event Type | Collector | Data Fields |
+|-----------|-----------|-------------|
+| `android.network.wifi_connected` | Network | ssid, bssid |
+| `android.network.wifi_disconnected` | Network | — |
+| `android.network.bluetooth_connected` | Network | device_name, device_type, device_mac |
+| `android.network.bluetooth_disconnected` | Network | device_name |
+| `android.network.headphone_plug` | Network | type, has_mic |
+| `android.network.headphone_unplug` | Network | type, has_mic |
+| `android.bluetooth.scan` | Bluetooth | device_count, devices[] (name, address, rssi, type) |
+| `android.nfc.tag` | NFC | tag_id, technology, tech_list, ndef_records |
+
+**Sensors & Location (4)**
+| Event Type | Collector | Data Fields |
+|-----------|-----------|-------------|
+| `android.sensor.steps` | Step | cumulative_steps |
+| `android.sensor.activity` | Activity | type, confidence, duration_since_last_s |
+| `android.sensor.ambient` | Ambient | light_lux, pressure_hpa |
+| `android.location.position` | Location | lat, lng, accuracy_m, altitude_m, speed_mps, bearing, provider, is_moving |
+
+**Interactions (5)**
+| Event Type | Collector | Data Fields |
+|-----------|-----------|-------------|
+| `android.usage.foreground` | UsageStats | package_name, app_name, category, previous_package, previous_duration_s |
+| `android.notification.posted` | Notification | package_name, app_name, title, text, category, channel_id |
+| `android.notification.removed` | Notification | package_name, key |
+| `android.media.playback` | MediaSession | package_name, title, state, position_ms |
+| `android.clipboard.copy` | Clipboard | length, text_preview |
+
+**Communication (2)**
+| Event Type | Collector | Data Fields |
+|-----------|-----------|-------------|
+| `android.telephony.call` | Telephony | type, number, contact_name, duration_s |
+| `android.telephony.sms` | SMS | type, address, contact_name, body, date_ms |
+
+**Content (3)**
+| Event Type | Collector | Data Fields |
+|-----------|-----------|-------------|
+| `android.media.screenshot` | MediaStore | file_name, relative_path, date_added, width, height, size_bytes |
+| `android.media.camera_photo` | MediaStore | file_name, relative_path, date_added, width, height, size_bytes |
+| `mobile.voice` | Voice | duration_s, audio_url, transcript, format, sample_rate_hz |
+
+**System (3)**
+| Event Type | Collector | Data Fields |
+|-----------|-----------|-------------|
+| `android.app.installed` | AppInstall | package_name |
+| `android.app.removed` | AppInstall | package_name |
+| `android.app.updated` | AppInstall | package_name |
+| `android.calendar.changed` | Calendar | uri |
+| `android.contacts.changed` | Contacts | uri |
+
+### 💻 Desktop (14 event types)
+
+**Work (6)**
+| Event Type | Source | Data Fields |
+|-----------|--------|-------------|
+| `desktop.file.edit` | FileWatcher | period, files[], count |
+| `desktop.app.foreground` | ActivityMonitor | app_name, window_title, duration_s |
+| `desktop.git.commit` | git hook | repo, branch, message |
+| `desktop.git.branch` | git hook | repo, from_branch, to_branch |
+| `desktop.shell.command` | shell hook | cmd, cwd, ts |
+| `desktop.clipboard.copy` | ClipboardMonitor | length, text_preview |
+
+**Browser (2)**
+| Event Type | Source | Data Fields |
+|-----------|--------|-------------|
+| `desktop.browser.visit` | browser extension | url, title, duration_ms |
+| `desktop.browser.idle` | browser extension | state (active/idle/locked) |
+
+**System (6)**
+| Event Type | Source | Data Fields |
+|-----------|--------|-------------|
+| `desktop.system.lock` | SystemWatcher | locked |
+| `desktop.system.unlock` | SystemWatcher | locked |
+| `desktop.system.stats` | SystemMonitor | cpu_percent, memory_percent |
+| `desktop.network.wifi_connected` | SystemMonitor | ssid |
+| `desktop.network.wifi_disconnected` | SystemMonitor | — |
+| `desktop.bluetooth.devices` | SystemMonitor | devices[], device_count |
+| `desktop.usb.devices` | SystemMonitor | devices[], device_count |
+| `desktop.media.playback` | SystemMonitor | source, title, artist, position_s |
+
+### 🤖 AI Generated (3)
+| Event Type | Source | Data Fields |
+|-----------|--------|-------------|
+| `ai.summary.daily` | summarizer | date, summary, event_count |
+| `ai.summary.interval` | summarizer | window_start, window_end, summary, event_count |
+| `ai.parsed` | voice_parser + text | result_type (consumption/todo/note/command), data{} |
+
 ## Deployment
 
 Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL via Let's Encrypt).
@@ -53,44 +210,27 @@ Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL v
 - Nginx locations: `/root/docker-apps/nginx/conf.d/locations/zen-do.*.conf`
 - Repo deploy configs: `deploy/nginx/zen-do.api.conf`, `deploy/nginx/zen-do.ws.conf`
 - Docker volume `zen-do-data` mounted at `/data` for SQLite persistence
+- API key: `server/config.yaml` (gitignored) key `ai.api_key`, or `ANTHROPIC_API_KEY` env var
 
-**Env vars take precedence over config.yaml keys.** All `ZENDO_*` env vars override corresponding config fields (e.g. `ZENDO_PORT=8765` overrides `port` in yaml). `ANTHROPIC_API_KEY` is passed through to the AI client.
+**Env vars take precedence over config.yaml keys.** All `ZENDO_*` env vars override corresponding config fields.
 
-## Key Files
+## AI Prompt Design
 
-- `docs/PRD.md` — product requirements
-- `docs/ARCHITECTURE.md` — full technical architecture
-- `docs/UI_DESIGN.md` — design system (dark theme, colors, typography)
-- `server/main.py` — FastAPI entry point, WS handler, REST API
-- `server/ai/client.py` — DeepSeek LLM client (Anthropic-compatible API)
-- `server/ai/voice_parser.py` — transcript → structured data (todos/consumptions/commands/notes)
-- `server/ai/summarizer.py` — day events → markdown summary
-- `server/hub.py` — WebSocket device pair connection hub
-- `server/store.py` — SQLite event store (WAL mode, aiosqlite)
-- `desktop-agent/main.py` — Agent orchestrator
-- `desktop-agent/http_server.py` — Hook receiver + web UI server (:19199)
-- `desktop-agent/ws_client.py` — WebSocket client + offline queue
-- `desktop-agent/installer.py` — Git hook + shell hook installation
-- `desktop-agent/web/` — Web UI SPA (timeline + summary views)
-- `browser-extension/background.js` — Tab visit + idle tracking
-- `android/` — Android app (Kotlin + Compose)
-- `android/app/src/main/java/com/zendo/app/config/AppConfig.kt` — Android server URL + user ID config
-- `android/app/src/main/java/com/zendo/app/MainActivity.kt` — Activity entry point + runtime permission requests
-- `android/app/src/main/java/com/zendo/app/ui/screens/SettingsScreen.kt` — Settings UI + permission status shortcuts
+The summarizer (`server/ai/summarizer.py`) uses two prompts:
 
-## Server Data Flow
+1. **SYSTEM_PROMPT** (daily summary) — Explains user is a commuting programmer, lists all 40+ event types in 10 categories, teaches temporal reasoning (commute/work/lunch/after-work patterns), instructs cross-device correlation (phone + desktop events together), and requests timeline narrative output.
 
-```
-Device WS → hub.connect() → receive loop:
-  EVENT        → store.insert() → ACK → (if voice: spawn ai parse)
-  COMMAND      → store.insert() → relay to desktop
-  COMMAND_RESULT → store.insert() → relay to mobile
-  HEARTBEAT    → ACK
-```
+2. **INTERVAL_SYSTEM_PROMPT** (2h snapshot) — Shorter, time-aware (knows 6-9 is wake/commute, 9-12 is morning work, etc.), focuses on 1-2 sentence activity summary.
+
+3. **`_format_events_for_prompt()`** — Converts each event row to a human-readable Chinese line with local time prefix (UTC+8). Battery values are multiplied by 100. Unknown types fall through to raw JSON. Also handles `ai.parsed` events for consumption/todo/note/command display.
+
+Key design decisions:
+- Prompts include user context (programmer, commutes) so AI understands behavioral patterns
+- Timestamps converted to Beijing time (UTC+8) before reaching AI
+- System prompt explicitly tells AI to extract consumption from payment-app notifications
+- Voice/text parsing uses a separate fast model (deepseek-v4-flash), summaries use pro model
 
 ## Config
-
-All three endpoints share the same server URL. Change one config file per platform to switch between local dev and production.
 
 | Platform | Config file | Key | Dev default | Production |
 |----------|-------------|-----|-------------|------------|

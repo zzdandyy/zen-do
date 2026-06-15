@@ -558,3 +558,58 @@ async def generate_interval_summary(events: list[dict]) -> str:
     summary = await call_llm(prompt, INTERVAL_SYSTEM_PROMPT, model=DEFAULT_MODEL, max_tokens=512)
     logger.info(f"Interval summary generated ({len(summary)} chars)")
     return summary
+
+
+WEEKLY_SYSTEM_PROMPT = """你是一个个人数据分析师 Zendo。用户是程序员。你会收到一周以来每天的 AI 日终总结。
+你的任务是生成一份有洞察力的周报。
+
+## 周报要求
+1. 按时间线回顾本周每天的核心事件（周一～周日）
+2. 汇总关键指标：总编码时长、总步数、总消费、睡眠趋势
+3. 标记本周亮点和低谷：哪天最高效？哪天状态差？
+4. 与上周对比（如果提供了上周数据）
+5. 给出下周建议
+6. 语气温暖有洞察力，像朋友帮你复盘这一周
+7. 用 Markdown，适当用 emoji"""
+
+MONTHLY_SYSTEM_PROMPT = """你是一个个人数据分析师 Zendo。用户是程序员。你会收到一个月以来每周的周报总结。
+你的任务是生成一份月度回顾。
+
+## 月报要求
+1. 概述本月工作主题和产出（从周报里提炼）
+2. 汇总月度指标趋势
+3. 找出本月最佳/最差模式
+4. 生活维度：运动、消费、睡眠的变化
+5. 下个月展望和建议
+6. 语气像一个了解你的人在跟你复盘
+7. 用 Markdown，适当用 emoji"""
+
+
+async def generate_weekly_summary(daily_summaries: list[str], week_label: str = "本周") -> str:
+    """Generate a weekly summary from daily summaries."""
+    if not daily_summaries:
+        return "本周没有任何记录。"
+
+    combined = "\n\n---\n\n".join(
+        f"第{i+1}天：\n{s}" for i, s in enumerate(daily_summaries)
+    )
+    prompt = f"以下是{week_label}每天总结：\n\n{combined}\n\n请生成{week_label}周报。"
+
+    summary = await call_llm(prompt, WEEKLY_SYSTEM_PROMPT, model=DEFAULT_MODEL, max_tokens=2048)
+    logger.info(f"Weekly summary generated ({len(summary)} chars)")
+    return summary
+
+
+async def generate_monthly_summary(weekly_summaries: list[str], month_label: str = "本月") -> str:
+    """Generate a monthly summary from weekly summaries."""
+    if not weekly_summaries:
+        return "本月没有任何记录。"
+
+    combined = "\n\n---\n\n".join(
+        f"第{i+1}周：\n{s}" for i, s in enumerate(weekly_summaries)
+    )
+    prompt = f"以下是{month_label}每周周报：\n\n{combined}\n\n请生成{month_label}月报。"
+
+    summary = await call_llm(prompt, MONTHLY_SYSTEM_PROMPT, model=DEFAULT_MODEL, max_tokens=2048)
+    logger.info(f"Monthly summary generated ({len(summary)} chars)")
+    return summary
