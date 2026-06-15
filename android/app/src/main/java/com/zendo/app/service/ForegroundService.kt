@@ -48,9 +48,15 @@ class ForegroundService : Service() {
         registerCollector(LocationCollector(this, pipeline))
         registerCollector(ActivityCollector(this, pipeline))
         registerCollector(UsageStatsCollector(this, pipeline))
+        registerCollector(MediaSessionCollector(this, pipeline))
+        registerCollector(AppInstallCollector(this, pipeline))
+        registerCollector(ClipboardCollector(this, pipeline))
         registerCollector(TelephonyCollector(this, pipeline))
         registerCollector(SmsCollector(this, pipeline))
+        registerCollector(ContactsCollector(this, pipeline))
+        registerCollector(CalendarCollector(this, pipeline))
         registerCollector(BluetoothCollector(this, pipeline))
+        registerCollector(AmbientSensorCollector(this, pipeline))
         registerCollector(VoiceCollector(this, pipeline))
 
         // Wire static pipelines
