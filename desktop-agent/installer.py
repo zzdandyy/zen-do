@@ -63,8 +63,7 @@ def install_git_hooks(config: Config) -> list[str]:
         for hook_name, event_type in hooks.items():
             hook_path = hooks_dir / hook_name
             if hook_path.exists():
-                first_line = hook_path.read_text().split("\n")[0]
-                if "Installed by Zendo" in first_line:
+                if "Installed by Zendo" in hook_path.read_text():
                     logger.info(f"Overwriting Zendo hook: {hook_path}")
                 else:
                     logger.info(f"Non-Zendo hook exists, skipping: {hook_path}")
