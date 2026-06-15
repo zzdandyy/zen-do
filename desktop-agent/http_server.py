@@ -36,6 +36,7 @@ class HttpServer:
         self.app.router.add_get("/ping", self._handle_ping)
         self.app.router.add_get("/api/config", self._handle_config)
         self.app.router.add_get("/", self._handle_index)
+        self.app.router.add_get("/favicon.ico", self._handle_favicon)
 
         # Static assets
         assets_dir = WEB_DIR / "assets"
@@ -65,6 +66,12 @@ class HttpServer:
         if index.exists():
             return web.FileResponse(index)
         return web.Response(text="Zendo Agent — Web UI not found", status=404)
+
+    async def _handle_favicon(self, request: web.Request) -> web.Response:
+        favicon = WEB_DIR / "assets" / "favicon.png"
+        if favicon.exists():
+            return web.FileResponse(favicon)
+        return web.Response(status=404)
 
     async def _handle_ping(self, request: web.Request) -> web.Response:
         return web.json_response({"status": "ok"})

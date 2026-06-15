@@ -1,5 +1,6 @@
 import logging
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -12,8 +13,31 @@ CONFIG_PATH = Path.home() / ".zendo" / "agent.yaml"
 WEB_UI_URL = "http://localhost:19199"
 
 
+def _icon_path() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / "Zendo.icns"
+    return Path(__file__).parent / "Zendo.icns"
+
+
+def _load_tray_icon() -> Image.Image:
+    path = _icon_path()
+    try:
+        img = Image.open(path)
+        # .icns sizes are (w, h, scale) tuples; pick best size for menu bar
+        sizes = getattr(img, "info", {}).get("sizes", [])
+        if sizes:
+            widths = sorted(set(s[0] for s in sizes))
+            # macOS menu bar icon looks best at 32–44px for Retina
+            target = next((w for w in widths if w >= 32), max(widths))
+        else:
+            target = img.width
+        return img.resize((target, target), Image.LANCZOS)
+    except Exception:
+        logger.warning("Failed to load Zendo.icns, falling back to generated icon")
+        return _generate_icon()
+
+
 def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Try to load a system font, fall back to default."""
     font_paths = [
         "/System/Library/Fonts/Helvetica.ttc",
         "/System/Library/Fonts/SFNSDisplay.ttf",
@@ -31,12 +55,12 @@ def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         return ImageFont.load_default()
 
 
-def _create_icon(color: str = "#5B8DEF") -> Image.Image:
+def _generate_icon() -> Image.Image:
+    """Fallback: programmatic icon."""
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     margin = 4
-    draw.ellipse([margin, margin, 60, 60], fill=color)
-    # "Z" letter
+    draw.ellipse([margin, margin, 60, 60], fill="#5B8DEF")
     font = _load_font(36)
     bbox = draw.textbbox((0, 0), "Z", font=font)
     tw = bbox[2] - bbox[0]
@@ -49,9 +73,10 @@ def _create_icon(color: str = "#5B8DEF") -> Image.Image:
 
 class Tray:
     def __init__(self, on_quit=None):
+        self._base_icon = _load_tray_icon()
         self._icon = pystray.Icon(
             "zendo",
-            _create_icon(),
+            self._base_icon,
             "Zendo Agent",
             menu=self._build_menu(False),
         )
@@ -86,8 +111,7 @@ class Tray:
         self._icon.stop()
 
     def set_status(self, connected: bool):
-        color = "#34C759" if connected else "#5B8DEF"
-        self._icon.icon = _create_icon(color)
+        self._icon.icon = self._base_icon
         self._icon.menu = self._build_menu(connected)
 
     def run(self):

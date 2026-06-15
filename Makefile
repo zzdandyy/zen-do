@@ -69,6 +69,7 @@ build-agent:
 		--osx-bundle-identifier com.zendo.agent \
 		--add-data "web:web" \
 		--add-data "agent.yaml:." \
+		--add-data "Zendo.icns:." \
 		--hidden-import Quartz \
 		--hidden-import pystray._darwin \
 		--hidden-import PIL.Image \
