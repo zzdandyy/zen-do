@@ -1,9 +1,22 @@
 import json
 import logging
+from datetime import datetime, timezone, timedelta
 
 from .client import call_llm, DEFAULT_MODEL
 
 logger = logging.getLogger(__name__)
+
+LOCAL_TZ = timezone(timedelta(hours=8))  # Asia/Shanghai
+
+
+def _local_time(ts_str: str) -> str:
+    """Convert UTC timestamp string to HH:MM in local timezone."""
+    try:
+        dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+        local = dt.astimezone(LOCAL_TZ)
+        return local.strftime("%H:%M")
+    except (ValueError, TypeError):
+        return ""
 
 SYSTEM_PROMPT = """你是一个个人数据分析师，叫 Zendo。用户是一个需要通勤上班的程序员。
 你会收到用户一天中手机和电脑自动采集的全部行为事件数据。
@@ -49,6 +62,9 @@ SYSTEM_PROMPT = """你是一个个人数据分析师，叫 Zendo。用户是一�
 - 电脑锁屏和手机亮屏可能意味着离开工位去开会
 - 手机充电开始 + 电脑锁屏 → 大概率是到工位了（插上充电）
 - 手机断开电源 + 步数增加 → 离开
+
+## 时区说明
+每条事件前面的 `HH:MM` 是北京时间（UTC+8），直接当作本地时间理解。
 
 ## 总结要求
 1. 按时间线叙事，而非按数据类型分组：「今天你 X点起床，X点出门通勤，X点到公司开始工作...」
@@ -123,7 +139,10 @@ SYSTEM_PROMPT = """你是一个个人数据分析师，叫 Zendo。用户是一�
 INTERVAL_SYSTEM_PROMPT = """你是一个个人数据助手 Zendo。用户是程序员。你会收到最近2小时内手机和电脑自动采集的事件数据。
 用简短的方式总结这段时间，重点是发现事件之间的关联。
 
-## 时段判断（按当前时间）
+## 时区
+事件前的 HH:MM 是北京时间（UTC+8）。
+
+## 时段判断（按事件时间）
 - 6-9点：可能是起床、通勤
 - 9-12点：上午工作
 - 12-14点：午休
@@ -154,68 +173,72 @@ def _format_events_for_prompt(events: list[dict]) -> str:
     lines = []
     for e in events:
         event_type = e.get("event_type", "unknown")
+        ts = _local_time(e.get("timestamp", ""))
+        t = f"{ts} " if ts else ""
         raw = e.get("raw_data", "{}")
         if isinstance(raw, str):
             raw = json.loads(raw)
+        add = lambda s: lines.append(f"{t}{s}")
 
         # ── Android Device State (8) ──
         if event_type == "android.device.boot":
-            boot_ms = raw.get("boot_time_ms", "")
-            lines.append(f"[设备] 开机 boot_time={boot_ms}ms")
+            add(f"[设备] 开机")
 
         elif event_type == "android.device.shutdown":
-            lines.append("[设备] 关机")
+            add("[设备] 关机")
 
         elif event_type == "android.device.screen_on":
-            lines.append("[设备] 屏幕亮起")
+            add("[设备] 屏幕亮起")
 
         elif event_type == "android.device.screen_off":
-            lines.append("[设备] 屏幕关闭")
+            add("[设备] 屏幕关闭")
 
         elif event_type == "android.device.unlock":
-            lines.append("[设备] 解锁")
+            add("[设备] 解锁")
 
         elif event_type == "android.device.battery":
             level = raw.get("level", "?")
+            if isinstance(level, (int, float)):
+                level = round(level * 100)
             charging = "充电中" if raw.get("charging") else "放电中"
             temp = raw.get("temperature_celsius")
             temp_str = f" {temp}°C" if temp is not None else ""
-            lines.append(f"[设备] 电量 {level}% {charging}{temp_str}")
+            add(f"[设备] 电量 {level}% {charging}{temp_str}")
 
         elif event_type == "android.device.power_connected":
-            lines.append("[设备] 接通电源")
+            add("[设备] 接通电源")
 
         elif event_type == "android.device.power_disconnected":
-            lines.append("[设备] 断开电源")
+            add("[设备] 断开电源")
 
         # ── Android Network (6) ──
         elif event_type == "android.network.wifi_connected":
             ssid = raw.get("ssid", "")
-            lines.append(f"[网络] WiFi 连接: {ssid}" if ssid else "[网络] WiFi 连接")
+            add(f"[网络] WiFi 连接: {ssid}" if ssid else "[网络] WiFi 连接")
 
         elif event_type == "android.network.wifi_disconnected":
-            lines.append("[网络] WiFi 断开")
+            add("[网络] WiFi 断开")
 
         elif event_type == "android.network.bluetooth_connected":
             dev = raw.get("device_name", "") or raw.get("device_type", "设备")
-            lines.append(f"[网络] 蓝牙连接: {dev}")
+            add(f"[网络] 蓝牙连接: {dev}")
 
         elif event_type == "android.network.bluetooth_disconnected":
             dev = raw.get("device_name", "设备")
-            lines.append(f"[网络] 蓝牙断开: {dev}")
+            add(f"[网络] 蓝牙断开: {dev}")
 
         elif event_type == "android.network.headphone_plug":
             htype = raw.get("type", "耳机")
-            lines.append(f"[网络] 耳机插入: {htype}")
+            add(f"[网络] 耳机插入: {htype}")
 
         elif event_type == "android.network.headphone_unplug":
             htype = raw.get("type", "耳机")
-            lines.append(f"[网络] 耳机拔出: {htype}")
+            add(f"[网络] 耳机拔出: {htype}")
 
         # ── Android Sensors & Location (3) ──
         elif event_type == "android.sensor.steps":
             steps = raw.get("cumulative_steps", "?")
-            lines.append(f"[步数] 累计 {steps}")
+            add(f"[步数] 累计 {steps}")
 
         elif event_type == "android.sensor.activity":
             atype = raw.get("type", "未知")
@@ -226,7 +249,7 @@ def _format_events_for_prompt(events: list[dict]) -> str:
                 parts.append(f"置信度 {conf}%")
             if dur is not None:
                 parts.append(f"持续 {dur}s")
-            lines.append(f"[活动] {', '.join(parts)}")
+            add(f"[活动] {', '.join(parts)}")
 
         elif event_type == "android.sensor.ambient":
             light = raw.get("light_lux")
@@ -237,7 +260,7 @@ def _format_events_for_prompt(events: list[dict]) -> str:
             if pressure is not None:
                 parts.append(f"气压 {pressure} hPa")
             if parts:
-                lines.append(f"[环境] {', '.join(parts)}")
+                add(f"[环境] {', '.join(parts)}")
 
         elif event_type == "android.location.position":
             lat = raw.get("lat")
@@ -254,9 +277,9 @@ def _format_events_for_prompt(events: list[dict]) -> str:
                     parts.append(f"精度 {acc:.0f}m")
                 if provider:
                     parts.append(provider)
-                lines.append(f"[位置] {', '.join(parts)}")
+                add(f"[位置] {', '.join(parts)}")
             else:
-                lines.append("[位置] 位置更新")
+                add("[位置] 位置更新")
 
         # ── Android Usage & Apps (3) ──
         elif event_type == "android.usage.foreground":
@@ -268,22 +291,22 @@ def _format_events_for_prompt(events: list[dict]) -> str:
                 parts.append(f"类别: {cat}")
             if prev_dur is not None:
                 parts.append(f"上一app使用 {prev_dur}s")
-            lines.append(f"[使用] {', '.join(parts)}")
+            add(f"[使用] {', '.join(parts)}")
 
         elif event_type == "android.notification.posted":
             app = raw.get("app_name", "") or raw.get("package_name", "")
             title = (raw.get("title", "") or raw.get("ticker", "") or "")[:60]
             text = (raw.get("text", "") or "")[:40]
             if title:
-                lines.append(f"[通知] {app}: {title}")
+                add(f"[通知] {app}: {title}")
             elif text:
-                lines.append(f"[通知] {app}: {text}")
+                add(f"[通知] {app}: {text}")
             else:
-                lines.append(f"[通知] {app}")
+                add(f"[通知] {app}")
 
         elif event_type == "android.notification.removed":
             pkg = raw.get("package_name", "")
-            lines.append(f"[通知] 移除: {pkg}")
+            add(f"[通知] 移除: {pkg}")
 
         # ── Android Media & Content (5) ──
         elif event_type == "android.media.playback":
@@ -295,31 +318,31 @@ def _format_events_for_prompt(events: list[dict]) -> str:
                 parts.insert(0, pkg)
             if state:
                 parts.append(state)
-            lines.append(f"[媒体] {'; '.join(parts)}")
+            add(f"[媒体] {'; '.join(parts)}")
 
         elif event_type == "android.media.screenshot":
             fname = raw.get("file_name", "")
             w = raw.get("width")
             h = raw.get("height")
             size_str = f" {w}x{h}" if w and h else ""
-            lines.append(f"[截图] 新截图{size_str} {fname}")
+            add(f"[截图] 新截图{size_str} {fname}")
 
         elif event_type == "android.media.camera_photo":
             fname = raw.get("file_name", "")
             w = raw.get("width")
             h = raw.get("height")
             size_str = f" {w}x{h}" if w and h else ""
-            lines.append(f"[拍照] 新照片{size_str} {fname}")
+            add(f"[拍照] 新照片{size_str} {fname}")
 
         elif event_type == "android.clipboard.copy":
             length = raw.get("length", 0)
             preview = (raw.get("text_preview", "") or "")[:60]
-            lines.append(f"[剪贴板] 复制 ({length}字): {preview}")
+            add(f"[剪贴板] 复制 ({length}字): {preview}")
 
         elif event_type == "android.nfc.tag":
             tech = raw.get("technology", "")
             tag_id = raw.get("tag_id", "")[:16]
-            lines.append(f"[NFC] tech={tech} id={tag_id}")
+            add(f"[NFC] tech={tech} id={tag_id}")
 
         # ── Android Device Settings (2) ──
         elif event_type == "android.device.brightness":
@@ -327,25 +350,25 @@ def _format_events_for_prompt(events: list[dict]) -> str:
             mx = raw.get("max", 255)
             auto = "自动" if raw.get("auto") else "手动"
             pct = round(level / mx * 100) if level and mx else "?"
-            lines.append(f"[亮度] {pct}% ({auto})")
+            add(f"[亮度] {pct}% ({auto})")
 
         elif event_type == "android.device.dnd_changed":
             mode = raw.get("mode", "unknown")
             mode_map = {"all": "全部通知", "priority": "优先打扰", "none": "勿扰", "alarms": "仅闹钟"}
             label = mode_map.get(mode, mode)
-            lines.append(f"[勿扰] {label}")
+            add(f"[勿扰] {label}")
 
         # ── Android System Events (5) ──
         elif event_type in ("android.app.installed", "android.app.removed", "android.app.updated"):
             pkg = raw.get("package_name", "")
             action = {"android.app.installed": "安装", "android.app.removed": "卸载", "android.app.updated": "更新"}[event_type]
-            lines.append(f"[应用] {action}: {pkg}")
+            add(f"[应用] {action}: {pkg}")
 
         elif event_type == "android.calendar.changed":
-            lines.append("[日历] 日历变更")
+            add("[日历] 日历变更")
 
         elif event_type == "android.contacts.changed":
-            lines.append("[联系人] 联系人变更")
+            add("[联系人] 联系人变更")
 
         # ── Android Communication (2) ──
         elif event_type == "android.telephony.call":
@@ -353,45 +376,45 @@ def _format_events_for_prompt(events: list[dict]) -> str:
             contact = raw.get("contact_name", "") or raw.get("number", "未知")
             dur = raw.get("duration_s")
             dur_str = f" {dur}s" if dur else ""
-            lines.append(f"[通话] {ctype} {contact}{dur_str}")
+            add(f"[通话] {ctype} {contact}{dur_str}")
 
         elif event_type == "android.telephony.sms":
             stype = raw.get("type", "sms")
             addr = raw.get("address", "") or raw.get("contact_name", "")
             body = (raw.get("body", "") or "")[:60]
-            lines.append(f"[短信] {stype} {addr}: {body}")
+            add(f"[短信] {stype} {addr}: {body}")
 
         # ── Android Bluetooth Scan (1) ──
         elif event_type == "android.bluetooth.scan":
             count = raw.get("device_count", 0)
-            lines.append(f"[蓝牙扫描] 发现 {count} 个设备")
+            add(f"[蓝牙扫描] 发现 {count} 个设备")
 
         # ── Android Voice (1) ──
         elif event_type == "mobile.voice":
             transcript = raw.get("transcript", "")[:100]
             dur = raw.get("duration_s")
             dur_str = f" ({dur}s)" if dur else ""
-            lines.append(f"[voice]{dur_str} {transcript}")
+            add(f"[voice]{dur_str} {transcript}")
 
         # ── Desktop Work (6) ──
         elif event_type == "desktop.git.commit":
             msg = raw.get("message", "")
             repo = raw.get("repo", "").split("/")[-1] if raw.get("repo") else ""
-            lines.append(f"[git] {repo}: {msg}")
+            add(f"[git] {repo}: {msg}")
 
         elif event_type == "desktop.git.branch":
             msg = raw.get("message", "")
             repo = raw.get("repo", "").split("/")[-1] if raw.get("repo") else ""
             branch = raw.get("branch", "")
-            lines.append(f"[git] {repo}: branch {branch} - {msg}")
+            add(f"[git] {repo}: branch {branch} - {msg}")
 
         elif event_type == "desktop.shell.command":
             cmd = raw.get("cmd", "")
-            lines.append(f"[终端] {cmd}")
+            add(f"[终端] {cmd}")
 
         elif event_type == "desktop.file.edit":
             count = raw.get("count", len(raw.get("files", [])))
-            lines.append(f"[文件] 编辑了 {count} 个文件")
+            add(f"[文件] 编辑了 {count} 个文件")
 
         elif event_type == "desktop.app.foreground":
             app = raw.get("app_name", "")
@@ -402,19 +425,19 @@ def _format_events_for_prompt(events: list[dict]) -> str:
                 parts.append(f"窗口: {title}")
             if dur is not None:
                 parts.append(f"停留 {dur}s")
-            lines.append(f"[活跃] {', '.join(parts)}")
+            add(f"[活跃] {', '.join(parts)}")
 
         elif event_type == "desktop.clipboard.copy":
             length = raw.get("length", 0)
             preview = (raw.get("text_preview", "") or "")[:60]
-            lines.append(f"[剪贴板] 复制 ({length}字): {preview}")
+            add(f"[剪贴板] 复制 ({length}字): {preview}")
 
         # ── Desktop System (7) ──
         elif event_type == "desktop.system.lock":
-            lines.append("[锁屏] 电脑锁屏")
+            add("[锁屏] 电脑锁屏")
 
         elif event_type == "desktop.system.unlock":
-            lines.append("[解锁] 电脑解锁")
+            add("[解锁] 电脑解锁")
 
         elif event_type == "desktop.system.stats":
             cpu = raw.get("cpu_percent")
@@ -425,24 +448,24 @@ def _format_events_for_prompt(events: list[dict]) -> str:
             if mem is not None and mem >= 0:
                 parts.append(f"内存 {mem}%")
             if parts:
-                lines.append(f"[系统] {', '.join(parts)}")
+                add(f"[系统] {', '.join(parts)}")
 
         elif event_type == "desktop.network.wifi_connected":
             ssid = raw.get("ssid", "")
-            lines.append(f"[WiFi] 电脑连接: {ssid}" if ssid else "[WiFi] 电脑WiFi连接")
+            add(f"[WiFi] 电脑连接: {ssid}" if ssid else "[WiFi] 电脑WiFi连接")
 
         elif event_type == "desktop.network.wifi_disconnected":
-            lines.append("[WiFi] 电脑WiFi断开")
+            add("[WiFi] 电脑WiFi断开")
 
         elif event_type == "desktop.bluetooth.devices":
             count = raw.get("device_count", 0)
             devices = raw.get("devices", [])
             names = ", ".join(d.get("name", d.get("address", "")) for d in devices[:5])
-            lines.append(f"[蓝牙] 电脑连接 {count} 个设备: {names}" if names else f"[蓝牙] 电脑连接 {count} 个设备")
+            add(f"[蓝牙] 电脑连接 {count} 个设备: {names}" if names else f"[蓝牙] 电脑连接 {count} 个设备")
 
         elif event_type == "desktop.usb.devices":
             count = raw.get("device_count", 0)
-            lines.append(f"[USB] 电脑连接 {count} 个设备")
+            add(f"[USB] 电脑连接 {count} 个设备")
 
         elif event_type == "desktop.media.playback":
             source = raw.get("source", "")
@@ -451,7 +474,7 @@ def _format_events_for_prompt(events: list[dict]) -> str:
             parts = [f"{source}: {title}"]
             if artist:
                 parts.append(f"by {artist}")
-            lines.append(f"[音乐] {', '.join(parts)}")
+            add(f"[音乐] {', '.join(parts)}")
 
         # ── Browser Extension (2) ──
         elif event_type == "desktop.browser.visit":
@@ -459,13 +482,13 @@ def _format_events_for_prompt(events: list[dict]) -> str:
             title = raw.get("title", "")[:50]
             dur_ms = raw.get("duration_ms")
             dur_str = f" 停留 {dur_ms / 1000:.0f}s" if dur_ms else ""
-            lines.append(f"[浏览器] {title or url}{dur_str}")
+            add(f"[浏览器] {title or url}{dur_str}")
 
         elif event_type == "desktop.browser.idle":
             state = raw.get("state", "")
             state_map = {"active": "恢复活跃", "idle": "进入空闲", "locked": "锁屏"}
             label = state_map.get(state, state)
-            lines.append(f"[浏览器] {label}")
+            add(f"[浏览器] {label}")
 
         # ── Server-generated (2) — skip summary events to avoid recursion ──
         elif event_type in ("ai.summary.daily", "ai.summary.interval"):
@@ -484,7 +507,7 @@ def _format_events_for_prompt(events: list[dict]) -> str:
                     parts.append(f"¥{amount}")
                 if cat:
                     parts.append(f"类别: {cat}")
-                lines.append(f"[消费] {', '.join(parts)}")
+                add(f"[消费] {', '.join(parts)}")
             elif t == "todo":
                 title = d.get("title", "")
                 note = d.get("note", "")
@@ -494,19 +517,19 @@ def _format_events_for_prompt(events: list[dict]) -> str:
                     parts.append(f"备注: {note}")
                 if deadline:
                     parts.append(f"截止: {deadline}")
-                lines.append(f"[TODO] {'; '.join(parts)}")
+                add(f"[TODO] {'; '.join(parts)}")
             elif t == "note":
                 content = d.get("content", "")[:80]
-                lines.append(f"[笔记] {content}")
+                add(f"[笔记] {content}")
             elif t == "command":
                 action = d.get("action", "")
                 target = d.get("target", "")
-                lines.append(f"[命令] {action} -> {target}")
+                add(f"[命令] {action} -> {target}")
 
         # ── Catch-all for unknown types ──
         else:
             raw_str = json.dumps(raw, ensure_ascii=False)[:120] if raw else ""
-            lines.append(f"[{event_type}] {raw_str}")
+            add(f"[{event_type}] {raw_str}")
 
     return "\n".join(lines)
 
