@@ -61,6 +61,7 @@ setup-hooks:
 
 build-agent:
 	cd $(AGENT_DIR) && ../$(VENV_BIN)/pip install pyinstaller -q
+	rm -rf $(AGENT_DIR)/dist
 	cd $(AGENT_DIR) && ../$(VENV_BIN)/pyinstaller \
 		--windowed \
 		--name "Zendo Agent" \

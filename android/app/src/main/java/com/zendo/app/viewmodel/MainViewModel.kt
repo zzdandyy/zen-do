@@ -20,6 +20,8 @@ import java.net.URL
 import java.time.LocalDate
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
+    enum class ViewMode { TIMELINE, SUMMARY }
+
     val repository = EventRepository(application, AppConfig.USER_ID)
 
     private val _currentDate = MutableStateFlow(LocalDate.now())
@@ -34,6 +36,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _voiceActive = MutableStateFlow(false)
     val voiceActive: StateFlow<Boolean> = _voiceActive
 
+    private val _viewMode = MutableStateFlow(ViewMode.TIMELINE)
+    val viewMode: StateFlow<ViewMode> = _viewMode
+
+    private val _summary = MutableStateFlow("")
+    val summary: StateFlow<String> = _summary
+
+    fun toggleView() {
+        _viewMode.value = if (_viewMode.value == ViewMode.TIMELINE) ViewMode.SUMMARY else ViewMode.TIMELINE
+    }
+
     // Home screen state
     private val _homeStats = MutableStateFlow<HomeStats?>(null)
     val homeStats: StateFlow<HomeStats?> = _homeStats
@@ -44,9 +56,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _aiSummary = MutableStateFlow("")
     val aiSummary: StateFlow<String> = _aiSummary
 
+    private val _summaryMarkdown = MutableStateFlow<String?>(null)
+    val summaryMarkdown: StateFlow<String?> = _summaryMarkdown
+
+    private val _summaryLoading = MutableStateFlow(false)
+    val summaryLoading: StateFlow<Boolean> = _summaryLoading
+
     init {
         loadDay(LocalDate.now())
         loadHome()
+    }
+
+    private fun restApiUrl(): String {
+        val url = AppConfig.SERVER_URL
+            .replace("ws://", "http://")
+            .replace("wss://", "https://")
+        return if (url.contains("yuyuyu.uno")) "https://yuyuyu.uno/zen-do/api"
+        else url
     }
 
     fun loadDay(date: LocalDate) {
@@ -60,15 +86,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadHome() {
         viewModelScope.launch {
             try {
-                val apiUrl = AppConfig.SERVER_URL
-                    .replace("ws://", "http://")
-                    .replace("wss://", "https://")
-                if (!apiUrl.startsWith("http://localhost") && !apiUrl.startsWith("http://127.")) {
-                    // Production URL needs /zen-do/api prefix
-                }
-                val baseUrl = if (apiUrl.contains("yuyuyu.uno")) "https://yuyuyu.uno/zen-do/api"
-                else apiUrl
-
+                val baseUrl = restApiUrl()
                 val statsJson = withContext(Dispatchers.IO) {
                     fetchJson("$baseUrl/stats/default?period=today&with_insights=true&date=${_currentDate.value}")
                 }
@@ -117,7 +135,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     val raw = JSONObject(rawStr)
                                     val summary = raw.optString("summary", "")
                                     if (summary.isNotBlank()) {
-                                        // Take first 2 non-header paragraphs
+                                        _summaryMarkdown.value = summary
                                         val paras = summary.split("\n\n")
                                             .filter { it.isNotBlank() && !it.startsWith("#") }
                                         val excerpt = paras.take(2).joinToString("\n\n")
@@ -137,6 +155,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVoiceActive(active: Boolean) { _voiceActive.value = active }
     fun setConnected(c: Boolean) { _connected.value = c }
+
+    fun generateSummary() {
+        viewModelScope.launch {
+            _summaryLoading.value = true
+            try {
+                val baseUrl = restApiUrl()
+                withContext(Dispatchers.IO) {
+                    postJson("$baseUrl/summary/default/${_currentDate.value}", "{}")
+                }
+                // After generation, load the result
+                loadSummary()
+            } catch (_: Exception) {
+                _summaryLoading.value = false
+            }
+        }
+    }
+
+    fun loadSummary() {
+        viewModelScope.launch {
+            _summaryLoading.value = true
+            try {
+                val baseUrl = restApiUrl()
+                val result = withContext(Dispatchers.IO) {
+                    fetchJson("$baseUrl/summary/default/${_currentDate.value}")
+                }
+                if (result != null) {
+                    val summary = result.optString("summary", "")
+                    if (summary.isNotBlank()) {
+                        _summaryMarkdown.value = summary
+                        val paras = summary.split("\n\n")
+                            .filter { it.isNotBlank() && !it.startsWith("#") }
+                        val excerpt = paras.take(2).joinToString("\n\n")
+                        _aiSummary.value = if (excerpt.length > 300) excerpt.take(300) + "..." else excerpt
+                    }
+                }
+            } catch (_: Exception) { }
+            _summaryLoading.value = false
+        }
+    }
+
+    private fun postJson(urlStr: String, body: String) {
+        try {
+            val conn = URL(urlStr).openConnection() as HttpURLConnection
+            conn.connectTimeout = 10000
+            conn.readTimeout = 30000
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            conn.inputStream.use { it.readBytes() }
+        } catch (_: Exception) { }
+    }
 
     private fun fetchJson(urlStr: String): JSONObject? {
         try {

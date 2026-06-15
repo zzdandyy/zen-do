@@ -17,7 +17,11 @@ class NotificationListener : NotificationListenerService() {
             eventType = "android.notification.posted",
             rawData = JSONObject().apply {
                 put("package_name", sbn.packageName)
-                put("app_name", "")
+                put("app_name", try {
+                    packageManager.getApplicationLabel(
+                        packageManager.getApplicationInfo(sbn.packageName, 0)
+                    ).toString()
+                } catch (_: Exception) { sbn.packageName })
                 put("category", sbn.notification.category ?: "other")
                 put("title", extras.getString("android.title", "") ?: "")
                 put("text", extras.getString("android.text", "") ?: "")

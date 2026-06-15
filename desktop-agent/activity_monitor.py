@@ -76,8 +76,8 @@ def _get_active_window() -> tuple[str | None, str | None]:
             'name of first application process whose frontmost is true\n'
             'set appName to frontApp\n'
             'tell process appName\n'
-            '  set winTitle to ""
-              try\n'
+            '  set winTitle to ""\n'
+            '  try\n'
             '    set winTitle to name of front window\n'
             '  end try\n'
             'end tell\n'

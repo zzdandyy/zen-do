@@ -24,6 +24,13 @@ val Red = Color(0xFFC4544E)
 val Cyan = Color(0xFF4A9EA8)
 val Blue = Color(0xFF6B8EB5)
 
+// ─── Aliases / Legacy ────────────────────────────
+
+val Deep = Color(0xFF2C2416)
+val SuccessGreen = Green
+val Accent = Amber
+val Border = BorderSubtle
+
 // ─── Dark Theme (system preference) ──────────────
 
 val DarkBg = Color(0xFF2C2824)

@@ -53,12 +53,15 @@ def compute_stats(events: list[dict]) -> dict:
         "consumption_items": [],
         "activity_types": [],
         "top_browser_domains": [],
+        "notification_by_app": [],
     }
 
     # Intermediate accumulators
     foreground_apps: dict[str, int] = defaultdict(int)  # package_name → seconds
     browser_urls: dict[str, int] = defaultdict(int)       # domain → seconds
     activity_counts: dict[str, int] = defaultdict(int)
+    notification_by_app: dict[str, int] = defaultdict(int)
+    notification_samples: dict[str, str] = {}  # app → latest title
     consumption_list: list[dict] = []
     battery_levels: list[float] = []
     battery_temps: list[float] = []
@@ -75,7 +78,10 @@ def compute_stats(events: list[dict]) -> dict:
 
     last_coding_apps = {"code", "idea", "terminal", "iterm", "vim", "nvim", "emacs",
                         "xcode", "android studio", "chrome", "edge", "firefox",
-                        "safari", "cursor", "windsurf", "trae"}
+                        "safari", "cursor", "windsurf", "trae",
+                        "zed", "helix", "fleet", "pycharm", "sublime",
+                        "neovide", "rstudio", "obsidian", "notion", "slack",
+                        "discord", "linear", "warp", "alacritty", "kitty"}
 
     for e in events:
         raw = e.get("raw_data", "{}")
@@ -110,6 +116,11 @@ def compute_stats(events: list[dict]) -> dict:
         # ── Notifications ──
         elif event_type == "android.notification.posted":
             stats["notification_count"] += 1
+            app_name = raw.get("app_name", "") or raw.get("package_name", "") or "unknown"
+            notification_by_app[app_name] += 1
+            title = raw.get("title", "") or raw.get("text", "") or ""
+            if app_name not in notification_samples and title:
+                notification_samples[app_name] = title[:50]
 
         # ── Battery ──
         elif event_type == "android.device.battery":
@@ -215,6 +226,13 @@ def compute_stats(events: list[dict]) -> dict:
         [{"domain": d, "minutes": round(ms / 60000, 1)} for d, ms in browser_urls.items()],
         key=lambda x: x["minutes"], reverse=True
     )[:5]
+
+    # Notifications by app
+    stats["notification_by_app"] = sorted(
+        [{"app": app, "count": count, "sample": notification_samples.get(app, "")}
+         for app, count in notification_by_app.items()],
+        key=lambda x: x["count"], reverse=True
+    )
 
     # Activity types
     stats["activity_types"] = sorted(

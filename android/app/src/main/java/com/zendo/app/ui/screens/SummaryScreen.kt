@@ -3,63 +3,147 @@ package com.zendo.app.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zendo.app.ui.theme.*
 
 @Composable
-fun SummaryScreen(summaryMarkdown: String?, modifier: Modifier = Modifier) {
-    if (summaryMarkdown == null) {
-        Box(modifier = modifier.fillMaxSize().padding(32.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
-            Text("No summary yet", style = MaterialTheme.typography.bodyLarge, color = TextMuted)
-        }
-        return
-    }
-
+fun SummaryScreen(
+    summaryMarkdown: String?,
+    loading: Boolean = false,
+    onGenerate: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
     ) {
-        val sections = summaryMarkdown.split("\n## ")
+        // Header
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "AI 每日总结",
+                style = MaterialTheme.typography.headlineSmall,
+                color = TextPrimary,
+            )
+            TextButton(onClick = onGenerate, enabled = !loading) {
+                Text(if (loading) "生成中..." else "生成总结")
+            }
+        }
 
-        sections.forEachIndexed { i, section ->
-            val lines = section.trim().split("\n")
-            if (lines.isEmpty()) return@forEachIndexed
+        if (loading) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = AiPurple)
+            }
+        } else if (summaryMarkdown.isNullOrBlank()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.AutoAwesome,
+                        null,
+                        tint = AiPurple,
+                        modifier = Modifier.size(48.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "暂无总结",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "每日总结会在凌晨自动生成，或点击上方按钮立即生成",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                }
+            }
+        } else {
+            renderMarkdown(summaryMarkdown)
+        }
+    }
+}
 
-            val title = if (i == 0 && !section.startsWith("#")) "" else lines[0].trimStart('#', ' ')
-            val content = if (title.isNotEmpty()) lines.drop(1).joinToString("\n") else lines.joinToString("\n")
+@Composable
+private fun renderMarkdown(md: String) {
+    // Split into sections by ## headers
+    val sections = md.split(Regex("(?=^## )", RegexOption.MULTILINE))
 
-            if (title.isNotEmpty()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = AiPurple,
-                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
-                )
-            } else if (i == 0 && content.isNotBlank()) {
-                Text(
-                    text = content.trim(),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                    modifier = Modifier.padding(bottom = 16.dp),
-                )
-                return@forEachIndexed
+    sections.forEach { section ->
+        val trimmed = section.trim()
+        if (trimmed.isBlank()) return@forEach
+
+        val lines = trimmed.lines()
+        val headerLine = lines.first()
+        val contentLines = lines.drop(1)
+
+        if (headerLine.startsWith("## ")) {
+            Text(
+                text = headerLine.removePrefix("## ").trim(),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = AiPurple,
+                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
+            )
+        } else if (headerLine.startsWith("# ")) {
+            Text(
+                text = headerLine.removePrefix("# ").trim(),
+                style = MaterialTheme.typography.headlineSmall,
+                color = TextPrimary,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+        }
+
+        val content = contentLines.joinToString("\n").trim()
+        if (content.isNotBlank()) {
+            val annotated = buildAnnotatedString {
+                // Simple markdown: **bold**, - item
+                val boldPattern = Regex("\\*\\*(.+?)\\*\\*")
+                var lastEnd = 0
+                boldPattern.findAll(content).forEach { match ->
+                    append(content.substring(lastEnd, match.range.first))
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = TextPrimary)) {
+                        append(match.groupValues[1])
+                    }
+                    lastEnd = match.range.last + 1
+                }
+                if (lastEnd < content.length) {
+                    append(content.substring(lastEnd))
+                }
             }
 
-            Text(
-                text = content.trim(),
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    lineHeight = 22.sp,
-                    fontFamily = FontFamily.Default,
-                ),
-                color = TextSecondary,
-            )
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Elevated),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            ) {
+                Text(
+                    text = annotated,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                    color = TextSecondary,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
         }
     }
 }

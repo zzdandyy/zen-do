@@ -6,9 +6,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -26,6 +28,7 @@ data class BottomNavTab(val route: String, val label: String, val icon: ImageVec
 val tabs = listOf(
     BottomNavTab("home", "今日", Icons.Default.Home),
     BottomNavTab("timeline", "时间线", Icons.Default.List),
+    BottomNavTab("summary", "总结", Icons.Default.Star),
     BottomNavTab("settings", "设置", Icons.Default.Settings),
 )
 
@@ -90,6 +93,13 @@ fun NavGraph(viewModel: MainViewModel) {
             }
             composable("timeline") {
                 TimelineScreen(viewModel = viewModel)
+            }
+            composable("summary") {
+                SummaryScreen(
+                    summaryMarkdown = viewModel.summaryMarkdown.collectAsState().value,
+                    loading = viewModel.summaryLoading.collectAsState().value,
+                    onGenerate = { viewModel.generateSummary() },
+                )
             }
             composable("settings") {
                 SettingsScreen(onBack = { navController.popBackStack() })

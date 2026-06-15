@@ -173,9 +173,10 @@ private fun AiNarrativeCard(text: String) {
 @Composable
 private fun InsightCard(insight: Insight) {
     val levelIcon = when (insight.level) {
-        "warning" -> "⚠️"
-        "praise" -> "🎉"
-        else -> "💡"
+        "warning" -> Icons.Default.Warning
+        "praise" -> Icons.Default.EmojiEvents
+        "anomaly" -> Icons.Default.Error
+        else -> Icons.Default.Lightbulb
     }
     val leftColor = when (insight.level) {
         "warning" -> Orange
@@ -194,7 +195,7 @@ private fun InsightCard(insight: Insight) {
             .border(3.dp, leftColor, RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 0.dp, bottomEnd = 0.dp)),
     ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
-            Text(levelIcon, fontSize = 16.sp)
+            Icon(levelIcon, null, tint = leftColor, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Column {
                 Text(insight.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = TextPrimary)

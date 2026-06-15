@@ -47,7 +47,7 @@
     if (params.get('server')) { state.serverUrl = params.get('server'); localStorage.setItem('zendo_server', state.serverUrl); }
     try {
       const r = await fetch('/api/config');
-      if (r.ok) { const c = await r.json(); if (c.server_url) state.serverUrl = c.server_url.replace('ws://','http://').replace('wss://','https://'); }
+      if (r.ok) { const c = await r.json(); if (c.api_url) state.serverUrl = c.api_url; }
     } catch (_) {}
 
     D('btnPrev').onclick = () => changeDate(-1);
@@ -139,6 +139,19 @@
         <span class="stat-value">${i[2]}<span style="font-size:13px;font-weight:400;color:var(--text-muted);margin-left:2px;">${i[3]}</span></span>
         <span class="stat-label">${i[1]}</span></div>`).join('');
 
+      // Notification breakdown (if available)
+      const nba = s.notification_by_app || [];
+      if (nba.length > 0) {
+        const top5 = nba.slice(0, 5);
+        D('statsGrid').innerHTML += `<div class="section-title" style="margin-top:12px;">通知来源</div>`;
+        D('statsGrid').innerHTML += top5.map(n => `
+          <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg-card);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);margin-bottom:4px;font-size:13px;">
+            <span style="color:var(--text-primary);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(n.app)}</span>
+            <span style="color:var(--text-muted);font-weight:500;">${n.count} 条</span>
+            ${n.sample ? `<span style="color:var(--text-muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:120px;">${esc(n.sample)}</span>` : ''}
+          </div>`).join('');
+      }
+
       // AI narrative
       const summaryEvents = state.events.filter(e => e.event_type === 'ai.summary.daily');
       let aiText = '';
@@ -200,17 +213,53 @@
       let html = `<div class="count-bar"><span>${state.events.length} 个事件</span></div><div class="timeline">`;
       for (const h of Object.keys(groups).sort((a,b)=>a==='—'?1:b==='—'?-1:b.localeCompare(a))) {
         html += `<div class="event-time">${h}:00</div>`;
+        // Merge consecutive notifications from same app
+        const merged = [];
+        let pending = null;
         for (const e of groups[h]) {
           const raw = typeof e.raw_data==='string' ? JSON.parse(e.raw_data||'{}') : (e.raw_data||{});
+          if (e.event_type === 'android.notification.posted') {
+            const app = raw.app_name || raw.package_name || '';
+            if (pending && pending.appKey === app + '|' + e.source) {
+              pending.count++;
+              if (!pending.sample && (raw.title || raw.text)) {
+                pending.sample = (raw.title || raw.text || '').slice(0, 40);
+              }
+              continue;
+            }
+            pending = { e, raw, appKey: app + '|' + e.source, count: 1, sample: (raw.title || raw.text || '').slice(0, 40) };
+            merged.push(pending);
+          } else {
+            if (pending) { merged.push(pending); pending = null; }
+            merged.push(e);
+          }
+        }
+        if (pending) merged.push(pending);
+        for (const item of merged) {
+          const e = item.e || item;
+          const raw = item.raw || (typeof e.raw_data==='string' ? JSON.parse(e.raw_data||'{}') : (e.raw_data||{}));
           const sc = e.source==='mobile'?'source-mobile':e.source==='server'?'source-ai':'source-desktop';
-          html += `<div class="event-group">
-            <div class="event-dot ${sc}"></div>
-            <div class="event-card" title="${esc(JSON.stringify(raw))}">
-              <div class="event-header">
-                <span class="event-icon">${ICONS[e.event_type]||'•'}</span>
-                <span class="event-title">${esc(fmtTitle(e,raw))}</span>
-              </div>
-            </div></div>`;
+          if (item.count && item.count > 1) {
+            const appLabel = raw.app_name || raw.package_name || '';
+            html += `<div class="event-group">
+              <div class="event-dot source-mobile"></div>
+              <div class="event-card">
+                <div class="event-header">
+                  <span class="event-icon">💬</span>
+                  <span class="event-title">${esc(item.count)} 条通知 · ${esc(appLabel)}</span>
+                </div>
+                ${item.sample ? `<div class="event-meta" style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.sample)}</div>` : ''}
+              </div></div>`;
+          } else {
+            html += `<div class="event-group">
+              <div class="event-dot ${sc}"></div>
+              <div class="event-card" title="${esc(JSON.stringify(raw))}">
+                <div class="event-header">
+                  <span class="event-icon">${ICONS[e.event_type]||'•'}</span>
+                  <span class="event-title">${esc(fmtTitle(e,raw))}</span>
+                </div>
+              </div></div>`;
+          }
         }
       }
       content.innerHTML = html + '</div>';
