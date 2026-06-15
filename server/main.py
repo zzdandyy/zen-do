@@ -3,14 +3,14 @@ import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
-from ai.summarizer import generate_daily_summary
+from ai.summarizer import generate_daily_summary, generate_interval_summary
 from ai.voice_parser import parse_voice
 from config import Config
 from hub import WsHub
@@ -29,8 +29,14 @@ AUDIO_DIR = Path(config.db_path).parent / "audio"
 
 
 async def _daily_summary_job():
-    """Auto-generate daily summary at configured time (default 22:00)."""
-    today = datetime.now().strftime("%Y-%m-%d")
+    """Auto-generate daily summary at midnight for the day that just ended."""
+    now = datetime.now()
+    if now.hour == 0 and now.minute < 5:
+        yesterday = now - timedelta(days=1)
+        today = yesterday.strftime("%Y-%m-%d")
+    else:
+        today = now.strftime("%Y-%m-%d")
+
     all_events = await store.query(config.user_id, limit=2000)
     day_events = [e for e in all_events if (e["timestamp"] or "").startswith(today)]
 
@@ -60,11 +66,52 @@ async def _daily_summary_job():
     logger.info(f"Daily summary generated ({len(day_events)} events, {len(summary)} chars)")
 
 
+async def _interval_summary_job():
+    """Auto-generate a brief summary of the last 2 hours of events."""
+    now = datetime.now(timezone.utc)
+    window_start = (now - timedelta(hours=2)).isoformat()
+
+    window_events = await store.query_range(
+        config.user_id, start=window_start, end=now.isoformat(), limit=500
+    )
+
+    if len(window_events) < 2:
+        logger.info(f"Interval summary skipped: only {len(window_events)} events in window")
+        return
+
+    try:
+        summary = await generate_interval_summary(window_events)
+    except Exception as e:
+        logger.error(f"Interval summary failed: {e}")
+        return
+
+    summary_msg = Message(
+        msg_id=str(uuid.uuid4()),
+        msg_type=MsgType.EVENT,
+        sender=Sender.SERVER,
+        timestamp=now.isoformat(),
+        payload={
+            "event_id": str(uuid.uuid4()),
+            "event_type": "ai.summary.interval",
+            "timestamp": now.isoformat(),
+            "raw": {
+                "window_start": window_start,
+                "window_end": now.isoformat(),
+                "summary": summary,
+                "event_count": len(window_events),
+            },
+        },
+    )
+    await store.insert(config.user_id, summary_msg)
+    logger.info(f"Interval summary stored ({len(window_events)} events, {len(summary)} chars)")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     await store.init()
-    scheduler.every_day(hour=22, minute=0, fn=_daily_summary_job, name="daily-summary")
+    scheduler.every_interval(minutes=120, fn=_interval_summary_job, name="interval-summary")
+    scheduler.every_day(hour=0, minute=0, fn=_daily_summary_job, name="daily-summary")
     yield
     scheduler.stop()
     await store.close()

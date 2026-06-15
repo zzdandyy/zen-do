@@ -24,6 +24,12 @@ class Scheduler:
             self._hourly_loop(fn, name)
         ))
 
+    def every_interval(self, minutes: int, fn, name: str = ""):
+        """Run fn() every `minutes` minutes, aligned to the clock."""
+        self._tasks.append(asyncio.create_task(
+            self._interval_loop(minutes, fn, name)
+        ))
+
     async def _daily_loop(self, hour: int, minute: int, fn, name: str):
         label = name or fn.__name__
         while True:
@@ -50,6 +56,26 @@ class Scheduler:
             wait = (next_hour - now).total_seconds()
             await asyncio.sleep(min(wait, 3600))
             try:
+                await fn()
+            except Exception as e:
+                logger.error(f"[scheduler] {label} failed: {e}")
+
+    async def _interval_loop(self, minutes: int, fn, name: str):
+        label = name or fn.__name__
+        while True:
+            now = datetime.now()
+            mins_since_midnight = now.hour * 60 + now.minute
+            next_boundary = ((mins_since_midnight // minutes) + 1) * minutes
+            target_hour = (next_boundary // 60) % 24
+            target_minute = next_boundary % 60
+            target = now.replace(hour=target_hour, minute=target_minute, second=0, microsecond=0)
+            if target <= now:
+                target = target.replace(day=now.day + 1)
+            wait = (target - now).total_seconds()
+            logger.info(f"[scheduler] {label} next run in {wait / 60:.0f}m (at {target.strftime('%H:%M')})")
+            await asyncio.sleep(wait)
+            try:
+                logger.info(f"[scheduler] Running {label}")
                 await fn()
             except Exception as e:
                 logger.error(f"[scheduler] {label} failed: {e}")

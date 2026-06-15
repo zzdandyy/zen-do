@@ -82,6 +82,24 @@ class EventStore:
             )
         return [dict(r) for r in rows]
 
+    async def query_range(
+        self, user_id: str, start: str, end: str | None = None, limit: int = 500
+    ) -> list[dict]:
+        """Query events within a timestamp range [start, end)."""
+        if end:
+            rows = await self.db.execute_fetchall(
+                "SELECT * FROM events WHERE user_id = ? AND timestamp >= ? AND timestamp < ? "
+                "ORDER BY timestamp DESC LIMIT ?",
+                (user_id, start, end, limit),
+            )
+        else:
+            rows = await self.db.execute_fetchall(
+                "SELECT * FROM events WHERE user_id = ? AND timestamp >= ? "
+                "ORDER BY timestamp DESC LIMIT ?",
+                (user_id, start, limit),
+            )
+        return [dict(r) for r in rows]
+
     async def close(self) -> None:
         if self.db:
             await self.db.close()
