@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import aiosqlite
@@ -54,10 +55,12 @@ class EventStore:
             event_id = msg.msg_id
             raw = json.dumps(payload)
 
+        timestamp = msg.timestamp or datetime.now(timezone.utc).isoformat()
+
         await self.db.execute(
             "INSERT OR IGNORE INTO events(id, user_id, timestamp, source, event_type, raw_data) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (event_id, user_id, msg.timestamp, source, event_type, raw),
+            (event_id, user_id, timestamp, source, event_type, raw),
         )
         await self.db.commit()
         return event_id
