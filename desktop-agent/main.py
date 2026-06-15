@@ -9,6 +9,9 @@ from file_watcher import FileWatcher
 from http_server import HttpServer
 from installer import install_git_hooks, install_shell_hook
 from system_watcher import SystemWatcher
+from activity_monitor import ActivityMonitor
+from clipboard_monitor import ClipboardMonitor
+from system_monitor import SystemMonitor
 from tray import Tray
 from ws_client import WsClient
 
@@ -23,6 +26,9 @@ class DesktopAgent:
         self.http: HttpServer | None = None
         self.file_watcher: FileWatcher | None = None
         self.system_watcher: SystemWatcher | None = None
+        self.activity_monitor: ActivityMonitor | None = None
+        self.clipboard_monitor: ClipboardMonitor | None = None
+        self.system_monitor: SystemMonitor | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._running = False
 
@@ -61,6 +67,18 @@ class DesktopAgent:
         self.system_watcher = SystemWatcher(on_event=self._emit)
         asyncio.create_task(self.system_watcher.run())
 
+        # Activity monitor for active window tracking
+        self.activity_monitor = ActivityMonitor(on_event=self._emit)
+        asyncio.create_task(self.activity_monitor.run())
+
+        # Clipboard monitor
+        self.clipboard_monitor = ClipboardMonitor(on_event=self._emit)
+        asyncio.create_task(self.clipboard_monitor.run())
+
+        # System monitor for WiFi, CPU/RAM, BT, USB, audio
+        self.system_monitor = SystemMonitor(on_event=self._emit)
+        asyncio.create_task(self.system_monitor.run())
+
         # Install hooks
         git_hooks = install_git_hooks(self.config)
         if git_hooks:
@@ -94,6 +112,12 @@ class DesktopAgent:
                 await self.file_watcher.stop()
             if self.system_watcher:
                 self.system_watcher.stop()
+            if self.activity_monitor:
+                self.activity_monitor.stop()
+            if self.clipboard_monitor:
+                self.clipboard_monitor.stop()
+            if self.system_monitor:
+                self.system_monitor.stop()
             await self.ws.close()
             self._loop.stop()
 
