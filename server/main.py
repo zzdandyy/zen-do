@@ -265,6 +265,47 @@ async def _interval_summary_job():
     await store.insert(config.user_id, summary_msg)
     logger.info(f"Interval summary stored ({len(window_events)} events, {len(summary)} chars)")
 
+    # Refresh today's overview
+    try:
+        await _update_today_overview()
+    except Exception as e:
+        logger.warning(f"Overview refresh failed: {e}")
+
+
+async def _update_today_overview():
+    """Generate/update cached overview for today. Called hourly + at midnight."""
+    zone = timezone(timedelta(hours=8))
+    today = datetime.now(zone).strftime("%Y-%m-%d")
+    yest = (datetime.now(zone) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    day_start = f"{today}T00:00:00+08:00"
+    day_end = f"{today}T23:59:59+08:00"
+    yest_start = f"{yest}T00:00:00+08:00"
+    yest_end = f"{yest}T23:59:59+08:00"
+
+    t_stats = compute_stats(await store.query_range(config.user_id, start=day_start, end=day_end, limit=2000))
+    y_stats = compute_stats(await store.query_range(config.user_id, start=yest_start, end=yest_end, limit=2000))
+
+    overview_text = None
+    try:
+        lines = [f"{k}: {v}" for k, v in [
+            ("步数", f"{t_stats.get('steps', 0)} 步"), ("编码", f"{t_stats.get('coding_minutes', 0):.0f} 分钟"),
+            ("消费", f"¥{t_stats.get('total_spent', 0):.0f}"), ("屏幕", f"{t_stats.get('screen_minutes', 0):.0f} 分钟"),
+            ("通知", f"{t_stats.get('notification_count', 0)} 条"), ("睡眠", f"{t_stats.get('sleep_hours', 0):.1f} 小时"),
+        ]]
+        ylines = [f"{k}: {v}" for k, v in [
+            ("步数", f"{y_stats.get('steps', 0)} 步"), ("编码", f"{y_stats.get('coding_minutes', 0):.0f} 分钟"),
+            ("消费", f"¥{y_stats.get('total_spent', 0):.0f}"), ("屏幕", f"{y_stats.get('screen_minutes', 0):.0f} 分钟"),
+            ("通知", f"{y_stats.get('notification_count', 0)} 条"), ("睡眠", f"{y_stats.get('sleep_hours', 0):.1f} 小时"),
+        ]]
+        prompt = f"用2-3句温暖中文总结今天({today}) vs 昨天({yest})的概况。\n今天:\n" + "\n".join(lines) + "\n\n昨天:\n" + "\n".join(ylines)
+        overview_text = await call_llm(prompt, model=FAST_MODEL, max_tokens=200)
+    except Exception as e:
+        logger.warning(f"Overview generation failed: {e}")
+
+    cards = _build_overview_cards_from_snapshot(t_stats, y_stats)
+    _overview_cache[today] = {"text": overview_text, "cards": cards}
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -410,86 +451,39 @@ def _build_overview_cards_from_snapshot(stats: dict, yest_stats: dict | None) ->
 
 @app.get("/overview/{user_id}")
 async def get_overview(user_id: str, date: str | None = None):
-    """Get AI-generated daily overview. Reads from stored daily summary if available."""
-    now = datetime.now(timezone.utc)
+    """Get AI-generated daily overview. Served from cache (updated hourly). Never calls AI."""
     zone = timezone(timedelta(hours=8))
-    local_now = now.astimezone(zone)
-    target_date = date or local_now.strftime("%Y-%m-%d")
+    target_date = date or datetime.now(zone).strftime("%Y-%m-%d")
 
-    # Check memory cache first
+    # 1. Memory cache (updated by hourly job)
     cached = _overview_cache.get(target_date)
     if cached:
-        return {"date": target_date, "text": cached["text"], "cards": cached["cards"], "cached": True}
+        return {"date": target_date, "text": cached["text"], "cards": cached["cards"]}
 
-    # Try to read overview from stored daily summary event
+    # 2. Stored daily summary event (for past days)
     daily_events = await store.query(user_id, limit=5, event_type="ai.summary.daily")
     for e in daily_events:
         try:
             raw = json.loads(e.get("raw_data", "{}"))
         except Exception:
             raw = {}
-        if raw.get("date") == target_date and raw.get("overview") and raw.get("stats"):
-            cards = _build_overview_cards_from_snapshot(raw["stats"], raw.get("yest_stats", {}))
-            result = {"date": target_date, "text": raw["overview"], "cards": cards}
-            _overview_cache[target_date] = {"text": raw["overview"], "cards": cards}
-            return result
+        if raw.get("date") == target_date:
+            cards = _build_overview_cards_from_snapshot(
+                raw.get("stats", {}), raw.get("yest_stats")
+            ) if raw.get("stats") else []
+            return {"date": target_date, "text": raw.get("overview"), "cards": cards}
 
-    # Fallback: on-demand generation (for today before midnight)
-    yest_date = (datetime.fromisoformat(target_date) - timedelta(days=1)).strftime("%Y-%m-%d")
+    # 3. No data yet — compute cards from stats, no AI text
     day_start = f"{target_date}T00:00:00+08:00"
     day_end = f"{target_date}T23:59:59+08:00"
+    yest_date = (datetime.fromisoformat(target_date) - timedelta(days=1)).strftime("%Y-%m-%d")
     yest_start = f"{yest_date}T00:00:00+08:00"
     yest_end = f"{yest_date}T23:59:59+08:00"
 
-    events = await store.query_range(user_id, start=day_start, end=day_end, limit=2000)
-    stats = compute_stats(events)
-    yest_events = await store.query_range(user_id, start=yest_start, end=yest_end, limit=2000)
-    yest_stats = compute_stats(yest_events)
-
-    def _cmp(key: str):
-        v, yv = stats.get(key), yest_stats.get(key)
-        if v is not None and yv is not None and yv != 0:
-            pct = (v - yv) / yv * 100
-            return f"{'+' if pct > 0 else ''}{pct:.0f}%", "up" if pct > 0 else "down" if pct < 0 else None
-        return None, None
-
-    def _card(key, icon, label, value, unit):
-        c, t = _cmp(key)
-        card = {"key": key, "icon": icon, "label": label, "value": value, "unit": unit}
-        if c: card["compare"] = c; card["trend"] = t
-        return card
-
-    cards = [
-        _card("steps", "footprints", "步数", stats.get("steps", 0) or 0, "步"),
-        _card("coding_minutes", "code-2", "编码", _fmt_min(stats.get("coding_minutes", 0)), ""),
-        _card("total_spent", "shopping-cart", "消费", int(stats.get("total_spent", 0) or 0), "元"),
-        _card("screen_minutes", "smartphone", "屏幕", _fmt_min(stats.get("screen_minutes", 0)), ""),
-        _card("notification_count", "bell", "通知", stats.get("notification_count", 0) or 0, "条"),
-        _card("sleep_hours", "moon", "睡眠", round(stats.get("sleep_hours", 0) or 0, 1), "小时"),
-    ]
-
-    overview_text = None
-    try:
-        lines = [f"{k}: {v}" for k, v in [
-            ("步数", f"{stats.get('steps', 0)} 步"), ("编码", f"{stats.get('coding_minutes', 0):.0f} 分钟"),
-            ("消费", f"¥{stats.get('total_spent', 0):.0f}"), ("屏幕时间", f"{stats.get('screen_minutes', 0):.0f} 分钟"),
-            ("通知", f"{stats.get('notification_count', 0)} 条"), ("睡眠", f"{stats.get('sleep_hours', 0):.1f} 小时"),
-        ]]
-        ylines = [f"{k}: {v}" for k, v in [
-            ("步数", f"{yest_stats.get('steps', 0)} 步"), ("编码", f"{yest_stats.get('coding_minutes', 0):.0f} 分钟"),
-            ("消费", f"¥{yest_stats.get('total_spent', 0):.0f}"), ("屏幕时间", f"{yest_stats.get('screen_minutes', 0):.0f} 分钟"),
-            ("通知", f"{yest_stats.get('notification_count', 0)} 条"), ("睡眠", f"{yest_stats.get('sleep_hours', 0):.1f} 小时"),
-        ]]
-        prompt = (
-            f"用2-3句温暖中文总结今天({target_date}) vs 昨天({yest_date})的概况。\n"
-            f"今天:\n" + "\n".join(lines) + "\n\n昨天:\n" + "\n".join(ylines)
-        )
-        overview_text = await call_llm(prompt, model=FAST_MODEL, max_tokens=200)
-    except Exception as e:
-        logger.warning(f"Overview AI failed: {e}")
-
-    _overview_cache[target_date] = {"text": overview_text, "cards": cards}
-    return {"date": target_date, "text": overview_text, "cards": cards, "cached": False}
+    stats = compute_stats(await store.query_range(user_id, start=day_start, end=day_end, limit=2000))
+    yest_stats = compute_stats(await store.query_range(user_id, start=yest_start, end=yest_end, limit=2000))
+    cards = _build_overview_cards_from_snapshot(stats, yest_stats)
+    return {"date": target_date, "text": None, "cards": cards}
 
 
 @app.get("/events/{user_id}/hour")
