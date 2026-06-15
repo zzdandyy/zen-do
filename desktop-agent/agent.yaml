@@ -6,7 +6,9 @@ user_id: "default"
 watch_paths:
   - "~/code"
   - "~/projects"
+  - "~/Desktop/code"
 # Directories to scan for git repos (hook installer)
 git_scan_paths:
   - "~/code"
   - "~/projects"
+  - "~/Desktop/code"
