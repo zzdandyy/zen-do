@@ -5,6 +5,7 @@ import com.zendo.app.data.EventDao
 import com.zendo.app.data.WsClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+
 class EventPipeline(
     private val dao: EventDao,
     private val wsClient: WsClient?
@@ -42,6 +43,6 @@ class EventPipeline(
         dao.insert(event)
 
         // Send via WebSocket
-        wsClient?.send(event)
+        wsClient?.send(event.eventType, event.id, event.rawData)
     }
 }
