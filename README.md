@@ -76,10 +76,10 @@ zendo/
 ## Deployment
 
 ```bash
-bash deploy/deploy.sh
+bash deploy/deploy.sh    # or: make deploy
 ```
 
-The script builds a Docker image, starts the container on port 8765, and installs nginx configs for the existing nginx reverse proxy.
+Builds Docker image, starts container on `:8765`, and installs nginx configs for the existing reverse proxy.
 
 ### Production URLs
 
@@ -89,29 +89,26 @@ The script builds a Docker image, starts the container on port 8765, and install
 | WebSocket | `wss://yuyuyu.uno/ws/{user_id}/{device_type}` |
 | Health | `https://yuyuyu.uno/zen-do/api/ping` |
 
-### Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ZENDO_HOST` | `0.0.0.0` | Bind address |
-| `ZENDO_PORT` | `8765` | Listen port |
-| `ZENDO_DB_PATH` | `/data/zendo.db` | SQLite database path |
-| `ZENDO_USER_ID` | `default` | User identifier |
-| `ANTHROPIC_API_KEY` | — | DeepSeek API key (passed through to AI client) |
-
-All `ZENDO_*` vars map to config.yaml keys, with env vars taking precedence.
-
-### Desktop Agent Production Config
-
-Set `~/.zendo/agent.yaml`:
-```yaml
-server_url: "wss://yuyuyu.uno"
-user_id: "default"
-```
-
 ## Configuration
 
-Server reads `server/config.yaml` (gitignored). All keys can be overridden by `ZENDO_*` env vars:
+All three endpoints connect to the same server. Each has one config file to switch between local dev and production.
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  Server          Desktop Agent        Android App       │
+│  config.yaml     agent.yaml           AppConfig.kt     │
+│  + ZENDO_* env   server_url: wss://..  SERVER_URL = .. │
+│       │                │                     │          │
+│       └────────────────┼─────────────────────┘          │
+│                        │                                │
+│               wss://yuyuyu.uno/ws/...                   │
+└─────────────────────────────────────────────────────────┘
+```
+
+### Server (`server/config.yaml`)
+
+All keys overridable by `ZENDO_*` env vars:
+
 ```yaml
 host: "0.0.0.0"
 port: 8765
@@ -119,4 +116,28 @@ db_path: "data/zendo.db"
 user_id: "default"
 ```
 
-Desktop agent reads `~/.zendo/agent.yaml` or `desktop-agent/agent.yaml` (optional, defaults work).
+| Env var | Overrides |
+|---------|-----------|
+| `ZENDO_HOST` | `host` |
+| `ZENDO_PORT` | `port` |
+| `ZENDO_DB_PATH` | `db_path` |
+| `ZENDO_USER_ID` | `user_id` |
+| `ANTHROPIC_API_KEY` | DeepSeek API key |
+
+### Desktop Agent (`desktop-agent/agent.yaml`)
+
+```yaml
+server_url: "ws://localhost:8765"      # dev
+# server_url: "wss://yuyuyu.uno"       # production
+user_id: "default"
+```
+
+### Android App (`config/AppConfig.kt`)
+
+```kotlin
+object AppConfig {
+    const val SERVER_URL = "ws://10.0.2.2:8765"  // dev (emulator)
+    // const val SERVER_URL = "wss://yuyuyu.uno"  // production
+    const val USER_ID = "default"
+}
+```

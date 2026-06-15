@@ -69,6 +69,7 @@ Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL v
 - `desktop-agent/web/` — Web UI SPA (timeline + summary views)
 - `browser-extension/background.js` — Tab visit + idle tracking
 - `android/` — Android app (Kotlin + Compose)
+- `android/app/src/main/java/com/zendo/app/config/AppConfig.kt` — Android server URL + user ID config
 
 ## Server Data Flow
 
@@ -82,4 +83,12 @@ Device WS → hub.connect() → receive loop:
 
 ## Config
 
-Server reads `server/config.yaml` (gitignored). AI key set via `ANTHROPIC_API_KEY` env var or `ai.api_key` in config. Desktop agent reads `~/.zendo/agent.yaml` (optional, defaults work for dev).
+All three endpoints share the same server URL. Change one config file per platform to switch between local dev and production.
+
+| Platform | Config file | Key | Dev default | Production |
+|----------|-------------|-----|-------------|------------|
+| Server | `server/config.yaml` + env | `ZENDO_PORT` etc. | `8765` | `8765` |
+| Desktop | `desktop-agent/agent.yaml` | `server_url` | `ws://localhost:8765` | `wss://yuyuyu.uno` |
+| Android | `config/AppConfig.kt` | `SERVER_URL` | `ws://10.0.2.2:8765` | `wss://yuyuyu.uno` |
+
+Server reads `server/config.yaml` (gitignored). All keys overridable via `ZENDO_*` env vars. AI key set via `ANTHROPIC_API_KEY` env var or `ai.api_key` in config.

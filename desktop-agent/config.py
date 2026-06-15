@@ -15,9 +15,11 @@ class Config(BaseModel):
 
     @classmethod
     def load(cls, path: str | None = None) -> "Config":
-        paths = [Path(p) for p in [path, "agent.yaml", str(Path.home() / ".zendo" / "agent.yaml")] if p]
-        for p in paths:
-            if p and p.exists():
-                data = yaml.safe_load(p.read_text()) or {}
-                return cls(**data)
+        if path is None:
+            p = Path("agent.yaml")
+        else:
+            p = Path(path)
+        if p.exists():
+            data = yaml.safe_load(p.read_text()) or {}
+            return cls(**data)
         return cls()

@@ -1,0 +1,4 @@
+# Zendo desktop agent config
+# Production: set server_url to "wss://yuyuyu.uno"
+server_url: "ws://localhost:8765"
+user_id: "default"

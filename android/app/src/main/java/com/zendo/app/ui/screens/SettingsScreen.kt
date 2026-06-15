@@ -5,6 +5,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.zendo.app.config.AppConfig
 import com.zendo.app.ui.theme.*
 
 @Composable
@@ -26,8 +27,8 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text("Device", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Spacer(Modifier.height(8.dp))
-                Text("User ID: default", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                Text("Server: ws://10.0.2.2:8765", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text("User ID: ${AppConfig.USER_ID}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Text("Server: ${AppConfig.SERVER_URL}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             }
         }
 

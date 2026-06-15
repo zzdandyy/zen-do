@@ -3,6 +3,7 @@ package com.zendo.app.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zendo.app.config.AppConfig
 import com.zendo.app.data.Event
 import com.zendo.app.data.EventRepository
 import com.zendo.app.data.WsClient
@@ -12,11 +13,8 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val userId = "default"
-    private val serverUrl = "ws://10.0.2.2:8765" // Emulator -> host
-
-    val repository = EventRepository(application, userId)
-    val ws = WsClient(serverUrl, userId)
+    val repository = EventRepository(application, AppConfig.USER_ID)
+    val ws = WsClient(AppConfig.SERVER_URL, AppConfig.USER_ID)
 
     private val _currentDate = MutableStateFlow(LocalDate.now())
     val currentDate: StateFlow<LocalDate> = _currentDate

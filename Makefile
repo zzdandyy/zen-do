@@ -13,6 +13,7 @@ install: $(VENV)/bin/activate
 	$(VENV_BIN)/pip install --upgrade pip -q
 	$(VENV_BIN)/pip install -r $(SRC_DIR)/requirements.txt -q
 	$(VENV_BIN)/pip install -r $(AGENT_DIR)/requirements.txt -q
+	@test -f $(SRC_DIR)/config.yaml || cp $(SRC_DIR)/config.example.yaml $(SRC_DIR)/config.yaml
 	@echo "Installed."
 
 $(VENV)/bin/activate:

@@ -1,0 +1,6 @@
+# Zendo server config (dev defaults)
+# Copy to config.yaml for local dev. Production uses ZENDO_* env vars.
+host: "0.0.0.0"
+port: 8765
+db_path: "data/zendo.db"
+user_id: "default"
