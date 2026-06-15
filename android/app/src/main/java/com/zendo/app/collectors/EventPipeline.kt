@@ -5,8 +5,6 @@ import com.zendo.app.data.EventDao
 import com.zendo.app.data.WsClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
-import kotlinx.serialization.json.Json
-
 class EventPipeline(
     private val dao: EventDao,
     private val wsClient: WsClient?
@@ -14,7 +12,6 @@ class EventPipeline(
     private val channel = Channel<Event>(Channel.UNLIMITED)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastEvent: Pair<String, Long>? = null // (eventType, epochMs)
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     fun offer(event: Event) {
         channel.trySend(event)
@@ -44,7 +41,7 @@ class EventPipeline(
         // Write to local DB
         dao.insert(event)
 
-        // Send via WebSocket (serialize Event to JSON)
-        wsClient?.send(event.eventType, json.encodeToString(Event.serializer(), event))
+        // Send via WebSocket
+        wsClient?.send(event)
     }
 }
