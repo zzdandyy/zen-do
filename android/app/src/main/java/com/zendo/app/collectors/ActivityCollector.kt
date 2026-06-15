@@ -48,7 +48,7 @@ class ActivityCollector(
     }
 
     override fun start() {
-        context.registerReceiver(receiver, IntentFilter(ACTION_ACTIVITY_RECEIVED))
+        context.registerReceiver(receiver, IntentFilter(ACTION_ACTIVITY_RECEIVED), Context.RECEIVER_NOT_EXPORTED)
 
         val transitions = listOf(
             ActivityTransition.Builder()

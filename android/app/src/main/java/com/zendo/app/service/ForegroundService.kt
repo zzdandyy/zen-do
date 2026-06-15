@@ -85,7 +85,11 @@ class ForegroundService : Service() {
 
     fun registerCollector(collector: EventCollector) {
         collectors.add(collector)
-        collector.start()
+        try {
+            collector.start()
+        } catch (e: Exception) {
+            Log.w(TAG, "${collector.name} collector failed to start: ${e.message}")
+        }
     }
 
     private fun buildNotification(): Notification {
