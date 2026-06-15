@@ -1,4 +1,5 @@
 import asyncio
+import fnmatch
 import logging
 import threading
 import time
@@ -13,6 +14,84 @@ logger = logging.getLogger(__name__)
 
 FLUSH_INTERVAL = 60  # seconds between batched event emissions
 
+# Patterns always excluded from file watching
+ALWAYS_IGNORE = {
+    ".git", "__pycache__", ".gradle", "node_modules", ".venv", "venv",
+    ".idea", ".vscode", ".tox", ".mypy_cache", ".pytest_cache",
+    "build", "dist", ".eggs", "*.egg-info",
+}
+
+
+def _load_gitignore(root: Path) -> list[tuple[str, bool]]:
+    """Parse a .gitignore file and return (pattern, is_negation) pairs."""
+    gf = root / ".gitignore"
+    if not gf.is_file():
+        return []
+    patterns: list[tuple[str, bool]] = []
+    for line in gf.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        negate = line.startswith("!")
+        if negate:
+            line = line[1:]
+        if line.endswith("/"):
+            line = line.rstrip("/") + "/*"
+        patterns.append((line, negate))
+    return patterns
+
+
+def _matches(pattern: str, rel_path: str) -> bool:
+    """Check if a relative path matches a gitignore-style pattern."""
+    if pattern.startswith("/"):
+        pattern = pattern[1:]
+    if pattern == rel_path or fnmatch.fnmatch(rel_path, pattern):
+        return True
+    # pattern without / means match at any level
+    if "/" not in pattern:
+        for part in rel_path.split("/"):
+            if fnmatch.fnmatch(part, pattern):
+                return True
+    # pattern/** matches everything under
+    if pattern.endswith("/**"):
+        base = pattern[:-3]
+        if rel_path.startswith(base + "/") or rel_path == base:
+            return True
+    return False
+
+
+class IgnoreFilter:
+    """Filters file paths using built-in ignore patterns and .gitignore."""
+
+    def __init__(self, watch_roots: list[Path]):
+        self._roots = watch_roots
+        self._patterns: dict[Path, list[tuple[str, bool]]] = {}
+        for root in watch_roots:
+            self._patterns[root] = _load_gitignore(root)
+
+    def should_ignore(self, abs_path: str) -> bool:
+        """Return True if the path should be excluded."""
+        p = Path(abs_path)
+        parts = p.parts
+        # Check always-ignore dir names in any path segment
+        for part in parts:
+            for ign in ALWAYS_IGNORE:
+                if fnmatch.fnmatch(part, ign):
+                    return True
+        # Check .gitignore patterns
+        for root in self._roots:
+            try:
+                rel = str(Path(abs_path).relative_to(root))
+            except ValueError:
+                continue
+            ignore = False
+            for pattern, negate in self._patterns[root]:
+                if _matches(pattern, rel) or _matches(pattern, rel + "/"):
+                    ignore = not negate
+            if ignore:
+                return True
+        return False
+
 
 class FileWatcher:
     """Watches project directories and emits batched file edit events."""
@@ -23,6 +102,7 @@ class FileWatcher:
         self._observer: Observer | None = None
         self._edits: dict[str, set[str]] = defaultdict(set)  # period_key -> set of file paths
         self._flush_task: asyncio.Task | None = None
+        self._filter = IgnoreFilter(self.watch_paths)
 
     async def run(self):
         if not self.watch_paths:
@@ -40,6 +120,8 @@ class FileWatcher:
         logger.info(f"FileWatcher started ({len(self.watch_paths)} paths)")
 
     def _on_file_change(self, path: str):
+        if self._filter.should_ignore(path):
+            return
         period_key = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M")
         self._edits[period_key].add(path)
 
