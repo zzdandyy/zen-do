@@ -155,7 +155,7 @@ def compute_stats(events: list[dict]) -> dict:
                 if any(ca in app for ca in last_coding_apps):
                     stats["coding_minutes"] += dur / 60
 
-        elif event_type == "desktop.git.commit":
+        elif event_type in ("desktop.git.commit", "desktop.git.merge"):
             stats["git_commits"] += 1
 
         # ── Browser visits ──

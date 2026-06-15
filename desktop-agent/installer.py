@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 HOOK_SCRIPT_TEMPLATE = """#!/bin/bash
 # Installed by Zendo. Do not edit manually.
 REPO=$(git rev-parse --show-toplevel 2>/dev/null || echo "unknown")
+__DIFF=$(git diff --shortstat HEAD~1..HEAD 2>/dev/null | tr '\n' ' ')
 curl -s -X POST http://localhost:{port}/event \\
   -H "Content-Type: application/json" \\
   -d "{{
@@ -16,7 +17,8 @@ curl -s -X POST http://localhost:{port}/event \\
     \\"raw\\": {{
       \\"repo\\": \\"$REPO\\",
       \\"branch\\": \\"$(git rev-parse --abbrev-ref HEAD 2>/dev/null)\\",
-      \\"message\\": \\"$(git log -1 --format=%B HEAD 2>/dev/null | head -1 | sed 's/\\"/\\\\\\\\\\"/g')\\"
+      \\"message\\": \\"$(git log -1 --format=%B HEAD 2>/dev/null | head -1 | sed 's/\\"/\\\\\\\\\\"\\\\/g')\\",
+      \\"diff_stat\\": \\"$__DIFF\\"
     }}
   }}" &
 """
@@ -53,7 +55,7 @@ def install_git_hooks(config: Config) -> list[str]:
     hooks = {
         "post-commit": "desktop.git.commit",
         "post-checkout": "desktop.git.branch",
-        "post-merge": "desktop.git.commit",
+        "post-merge": "desktop.git.merge",
     }
 
     for repo in repos:
@@ -61,8 +63,12 @@ def install_git_hooks(config: Config) -> list[str]:
         for hook_name, event_type in hooks.items():
             hook_path = hooks_dir / hook_name
             if hook_path.exists():
-                logger.info(f"Hook already exists, skipping: {hook_path}")
-                continue
+                first_line = hook_path.read_text().split("\n")[0]
+                if "Installed by Zendo" in first_line:
+                    logger.info(f"Overwriting Zendo hook: {hook_path}")
+                else:
+                    logger.info(f"Non-Zendo hook exists, skipping: {hook_path}")
+                    continue
             script = HOOK_SCRIPT_TEMPLATE.format(port=config.http_port, event_type=event_type)
             hook_path.write_text(script)
             hook_path.chmod(hook_path.stat().st_mode | stat.S_IEXEC)

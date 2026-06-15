@@ -9,6 +9,39 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL = 2  # seconds
 
 
+def _detect_ide(app_name: str, window_title: str) -> dict:
+    """Detect IDE/editor type and extract project name from window title."""
+    if not window_title:
+        return {}
+
+    # VS Code / Cursor / Windsurf — title format: "file.py — project" or "project — file.py - Visual Studio Code"
+    if app_name in ("Code", "Visual Studio Code", "Cursor", "Windsurf"):
+        result = {"ide_name": app_name}
+        if " — " in window_title:
+            parts = window_title.split(" — ")
+            if len(parts) >= 2:
+                # Last part after " — " is usually the project (without "- Visual Studio Code" suffix)
+                result["ide_project"] = parts[-1].removesuffix(" - Visual Studio Code").removesuffix(" (Workspace)").strip()
+        return result
+
+    # JetBrains IDEs — title format: "file.kt – project – IntelliJ IDEA" (en-dash)
+    # The en-dash can be – or — (em-dash), normalize
+    if app_name in ("IntelliJ IDEA", "Android Studio", "PyCharm", "WebStorm", "GoLand", "CLion", "Rider", "PhpStorm", "RubyMine", "DataGrip"):
+        result = {"ide_name": app_name}
+        sep = "–" if "–" in window_title else " — " if " — " in window_title else None
+        if sep and sep in window_title:
+            parts = window_title.split(sep)
+            # Format: [file] – [project] – [app_name]
+            # or: [project] – [file] – [app_name]
+            if len(parts) >= 3:
+                result["ide_project"] = parts[-2].strip()
+            elif len(parts) >= 2:
+                result["ide_project"] = parts[-1].strip()
+        return result
+
+    return {}
+
+
 class ActivityMonitor:
     """Monitors active (frontmost) application and window title."""
 
@@ -42,11 +75,13 @@ class ActivityMonitor:
                 now = time.time()
                 if self._prev_app:
                     duration_s = round(now - self._app_enter_time, 1)
-                    await self._emit("desktop.app.foreground", {
+                    data = {
                         "app_name": self._prev_app,
                         "window_title": self._prev_title or "",
                         "duration_s": duration_s,
-                    })
+                    }
+                    data.update(_detect_ide(self._prev_app, self._prev_title or ""))
+                    await self._emit("desktop.app.foreground", data)
                 self._prev_app = app
                 self._prev_title = title
                 self._app_enter_time = now

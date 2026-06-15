@@ -116,10 +116,11 @@ SYSTEM_PROMPT = """你是一个个人数据分析师，叫 Zendo。用户是一�
 - [应用安装/卸载/更新] 包名
 
 ### 💻 电脑 — 工作
-- [活跃窗口] 当前App名、窗口标题、停留时长
-- [文件编辑] 编辑的文件数量和路径
+- [活跃窗口] 当前App名、窗口标题、停留时长；如在IDE中会标注项目名
+- [文件编辑] 编辑的文件数量及扩展名（如 .py, .kt, .tsx）
 - [终端命令] 执行的 shell 命令
-- [git提交] 代码提交/分支切换（仓库、分支、commit message）
+- [git提交] 代码提交（仓库、分支、commit message、diff统计：文件数/新增行/删除行）
+- [git合并] 分支合并（同上字段）
 - [浏览器访问] URL、页面标题、停留时长
 
 ### 🖥️ 电脑 — 系统
@@ -400,7 +401,20 @@ def _format_events_for_prompt(events: list[dict]) -> str:
         elif event_type == "desktop.git.commit":
             msg = raw.get("message", "")
             repo = raw.get("repo", "").split("/")[-1] if raw.get("repo") else ""
-            add(f"[git] {repo}: {msg}")
+            diff_stat = raw.get("diff_stat", "")
+            if diff_stat:
+                add(f"[git] {repo}: {msg} ({diff_stat})")
+            else:
+                add(f"[git] {repo}: {msg}")
+
+        elif event_type == "desktop.git.merge":
+            msg = raw.get("message", "")
+            repo = raw.get("repo", "").split("/")[-1] if raw.get("repo") else ""
+            diff_stat = raw.get("diff_stat", "")
+            if diff_stat:
+                add(f"[git] {repo}: merge - {msg} ({diff_stat})")
+            else:
+                add(f"[git] {repo}: merge - {msg}")
 
         elif event_type == "desktop.git.branch":
             msg = raw.get("message", "")
@@ -414,13 +428,32 @@ def _format_events_for_prompt(events: list[dict]) -> str:
 
         elif event_type == "desktop.file.edit":
             count = raw.get("count", len(raw.get("files", [])))
-            add(f"[文件] 编辑了 {count} 个文件")
+            files = raw.get("files", [])
+            if files:
+                exts = set()
+                for f in files:
+                    _, _, ext = f.rpartition(".")
+                    if ext and len(ext) <= 10 and "/" not in ext:
+                        exts.add(ext)
+                if exts:
+                    ext_list = ", ".join(sorted(exts)[:8])
+                    if len(exts) > 8:
+                        ext_list += f" 等{len(exts)}种"
+                    add(f"[文件] 编辑了 {count} 个文件 ({ext_list})")
+                else:
+                    add(f"[文件] 编辑了 {count} 个文件")
+            else:
+                add(f"[文件] 编辑了 {count} 个文件")
 
         elif event_type == "desktop.app.foreground":
             app = raw.get("app_name", "")
             title = raw.get("window_title", "")[:60]
             dur = raw.get("duration_s")
+            ide_project = raw.get("ide_project", "")
+            ide_name = raw.get("ide_name", "")
             parts = [f"前台: {app}"]
+            if ide_project:
+                parts.append(f"项目: {ide_project}")
             if title:
                 parts.append(f"窗口: {title}")
             if dur is not None:
