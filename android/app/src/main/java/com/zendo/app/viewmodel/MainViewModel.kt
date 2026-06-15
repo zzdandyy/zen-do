@@ -5,16 +5,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zendo.app.config.AppConfig
 import com.zendo.app.data.Event
+import com.zendo.app.data.EventDatabase
 import com.zendo.app.data.EventRepository
-import com.zendo.app.data.WsClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    val repository = EventRepository(application, AppConfig.USER_ID)
-    val ws = WsClient(AppConfig.SERVER_URL, AppConfig.USER_ID)
+    private val db = EventDatabase.get(application)
+    private val dao = db.eventDao()
+    val repository = EventRepository(dao, AppConfig.USER_ID)
 
     private val _currentDate = MutableStateFlow(LocalDate.now())
     val currentDate: StateFlow<LocalDate> = _currentDate
@@ -31,15 +32,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _voiceActive = MutableStateFlow(false)
     val voiceActive: StateFlow<Boolean> = _voiceActive
 
+    private val _events = MutableStateFlow<List<Event>>(emptyList())
+    val events: StateFlow<List<Event>> = _events
+
     init {
-        viewModelScope.launch {
-            ws.incoming.receiveAsFlow().collect { msg ->
-                repository.processIncoming(msg)
-                // After processing, reload current day
-                repository.loadDay(_currentDate.value)
-            }
-        }
-        ws.connect()
         loadDay(LocalDate.now())
     }
 
@@ -47,7 +43,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentDate.value = date
         _summary.value = null
         viewModelScope.launch {
-            repository.loadDay(date)
+            _events.value = repository.loadDay(date.toString())
         }
     }
 
@@ -60,6 +56,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVoiceActive(active: Boolean) {
         _voiceActive.value = active
+    }
+
+    fun setConnected(c: Boolean) {
+        _connected.value = c
     }
 
     enum class ViewMode { TIMELINE, SUMMARY }
