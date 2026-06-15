@@ -10,12 +10,14 @@ from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
+from ai.hourly import generate_hourly_stats, hourly_result_to_dict
 from ai.utils import LOCAL_TZ, local_now, today_str, utc_range_for_local_date
 from ai.voice_parser import parse_voice
 from config import Config
 from hub import WsHub
 from models import Message, MsgType, Sender
 from pipeline import generate_summary
+from preprocessor import EventPreprocessor
 from scheduler import Scheduler
 from stats import compute_stats
 from store import EventStore
@@ -28,22 +30,90 @@ hub = WsHub()
 store = EventStore(config.db_path)
 scheduler = Scheduler()
 summary_cache = SummaryCache(store)
+preprocessor = EventPreprocessor()
 
 AUDIO_DIR = Path(config.db_path).parent / "audio"
 
 
-# ── Scheduled Jobs (thin wrappers over pipeline) ────────────
+# ── Scheduled Jobs ──────────────────────────────────────────
+
+async def _hourly_job():
+    """Generate ai.stats.hourly for the previous full hour.
+
+    Runs at XX:01 (1 min buffer for late events). At 00:01, chains into
+    daily report generation after completing the 23:00 block.
+    """
+    zone = timezone(timedelta(hours=8))
+    now = datetime.now(zone)
+    # Target: the hour that just ended
+    target_hour = (now.hour - 1) % 24
+    target_date = (now - timedelta(hours=1)).strftime("%Y-%m-%d")
+
+    # Time window for this hour
+    start = now.replace(hour=target_hour, minute=0, second=0, microsecond=0)
+    end = now.replace(hour=target_hour, minute=59, second=59, microsecond=999999)
+    start_utc = start.astimezone(timezone.utc).isoformat()
+    end_utc = end.astimezone(timezone.utc).isoformat()
+
+    # Fetch raw events
+    raw_events = await store.query_range_all(config.user_id, start_utc, end_utc)
+    total = len(raw_events)
+
+    if total == 0:
+        logger.info(f"Hourly job: 0 events for {target_date} H{target_hour}, skipping")
+        return
+
+    # Noise filter
+    from preprocessor import EventPreprocessor
+    signal, noise_count = preprocessor._filter_noise(raw_events)
+
+    # Fetch previous hourly blocks for context
+    prev_blocks = await _get_previous_hourly_blocks(target_date, target_hour, count=2)
+
+    result = await generate_hourly_stats(
+        events=signal,
+        hour=target_hour,
+        date_str=target_date,
+        window_start=start_utc,
+        window_end=end_utc,
+        prev_blocks=prev_blocks,
+        signal_count=total,
+        noise_count=noise_count,
+    )
+
+    if result is None:
+        logger.error(f"Hourly job failed for {target_date} H{target_hour}")
+        return
+
+    # Store as ai.stats.hourly event
+    data = hourly_result_to_dict(result)
+    msg = Message(
+        msg_id=str(uuid.uuid4()),
+        msg_type=MsgType.EVENT,
+        sender=Sender.SERVER,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        payload={
+            "event_id": str(uuid.uuid4()),
+            "event_type": "ai.stats.hourly",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "raw": data,
+        },
+    )
+    await store.insert(config.user_id, msg)
+    logger.info(f"Hourly job done: {target_date} H{target_hour:02d} "
+                f"({total} raw, {len(signal)} signal, {noise_count} noise)")
+
+    # Chain: if this was the 23:00 block, trigger daily report
+    if target_hour == 23:
+        await _daily_job()
+
 
 async def _daily_job():
-    """Daily summary at midnight for the day that just ended."""
-    today = today_str()
-    if datetime.now().hour < 5:
-        yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-        result = await generate_summary(store, config.user_id, "daily", yesterday, summary_cache)
-    else:
-        result = await generate_summary(store, config.user_id, "daily", today, summary_cache)
-    if result:
-        summary_cache.invalidate("daily", result["date"])
+    """Daily summary at midnight, reading ai.stats.hourly blocks."""
+    zone = timezone(timedelta(hours=8))
+    now = datetime.now(zone)
+    target_date = (now - timedelta(hours=1)).strftime("%Y-%m-%d") if now.hour < 5 else now.strftime("%Y-%m-%d")
+    await generate_summary(store, config.user_id, "daily", target_date, summary_cache)
 
 
 async def _weekly_job():
@@ -62,9 +132,39 @@ async def _monthly_job():
 
 
 async def _interval_job():
-    """Interval summary every 60 minutes."""
-    today = today_str()
-    await generate_summary(store, config.user_id, "interval", today, summary_cache)
+    """[DEPRECATED] Replaced by _hourly_job. Kept for transition."""
+    pass
+
+
+async def _get_previous_hourly_blocks(date_str: str, hour: int, count: int = 2) -> list[dict]:
+    """Fetch previous ai.stats.hourly blocks for context."""
+    blocks = []
+    current_hour = hour
+    current_date = date_str
+    while len(blocks) < count:
+        current_hour -= 1
+        if current_hour < 0:
+            current_hour = 23
+            # Go back one day
+            d = datetime.fromisoformat(current_date) - timedelta(days=1)
+            current_date = d.strftime("%Y-%m-%d")
+
+        # Query for this hour
+        start, end = utc_range_for_local_date(current_date)
+        rows = await store.query_range_all(config.user_id, start, end)
+        for row in rows:
+            if row.get("event_type") == "ai.stats.hourly":
+                raw = row.get("raw_data", "{}")
+                if isinstance(raw, str):
+                    try:
+                        raw = json.loads(raw)
+                    except Exception:
+                        continue
+                if raw.get("hour") == current_hour and raw.get("date") == current_date:
+                    blocks.insert(0, raw)
+                    break
+
+    return blocks
 
 
 # ── Lifespan ────────────────────────────────────────────────
@@ -73,8 +173,8 @@ async def _interval_job():
 async def lifespan(app: FastAPI):
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     await store.init()
-    scheduler.every_interval(minutes=60, fn=_interval_job, name="interval-summary")
-    scheduler.every_day(hour=0, minute=0, fn=_daily_job, name="daily-summary")
+    scheduler.every_interval(minutes=60, fn=_hourly_job, name="hourly-stats")
+    scheduler.every_day(hour=0, minute=1, fn=_daily_job, name="daily-summary")
     scheduler.every_day(hour=0, minute=5, fn=_weekly_job,
                         name="weekly-summary", days_of_week=[0])  # Monday only
     scheduler.every_day(hour=0, minute=10, fn=_monthly_job,
@@ -148,9 +248,35 @@ async def get_stats(
 
     if period in ("today", "yesterday", "date"):
         start, end = utc_range_for_local_date(target_date)
-        events = await store.query_range(user_id, start=start, end=end, limit=2000)
-        stats = compute_stats(events)
-        stats["date"] = target_date
+
+        # Try hourly cache first for fast response
+        if period == "today":
+            hourly_rows = await store.query_range_all(user_id, start, end)
+            latest_hourly = None
+            for row in hourly_rows:
+                if row.get("event_type") == "ai.stats.hourly":
+                    raw = row.get("raw_data", "{}")
+                    if isinstance(raw, str):
+                        try:
+                            raw = json.loads(raw)
+                        except Exception:
+                            continue
+                    if raw.get("date") == target_date:
+                        if latest_hourly is None or raw.get("hour", -1) > latest_hourly.get("hour", -1):
+                            latest_hourly = raw
+
+            if latest_hourly and latest_hourly.get("raw_stats"):
+                stats = latest_hourly["raw_stats"]
+                stats["date"] = target_date
+            else:
+                # Fallback: compute from raw events
+                events = await store.query_range(user_id, start=start, end=end, limit=2000)
+                stats = compute_stats(events)
+                stats["date"] = target_date
+        else:
+            events = await store.query_range(user_id, start=start, end=end, limit=2000)
+            stats = compute_stats(events)
+            stats["date"] = target_date
 
     elif period == "week":
         weekday = local_now.weekday()
@@ -188,73 +314,60 @@ def _fmt_min(m: float) -> str:
     return f"{m:.0f}m"
 
 
-def _build_overview_cards(stats: dict, yest_stats: dict | None = None) -> list[dict]:
-    """Build stat cards with optional day-over-day comparison."""
-    def _cmp(key):
-        v, yv = stats.get(key), (yest_stats or {}).get(key)
-        if v is not None and yv is not None and yv != 0:
-            pct = (v - yv) / yv * 100
-            return f"{'+' if pct > 0 else ''}{pct:.0f}%", "up" if pct > 0 else "down" if pct < 0 else None
-        return None, None
-    def _card(key, icon, label, value, unit):
-        c, t = _cmp(key)
-        card = {"key": key, "icon": icon, "label": label, "value": value, "unit": unit}
-        if c: card["compare"] = c; card["trend"] = t
-        return card
+def _build_overview_cards(stats: dict) -> list[dict]:
+    """Build stat cards from stats dict."""
     return [
-        _card("steps", "footprints", "步数", stats.get("steps", 0) or 0, "步"),
-        _card("coding_minutes", "code-2", "编码", _fmt_min(stats.get("coding_minutes", 0)), ""),
-        _card("total_spent", "shopping-cart", "消费", int(stats.get("total_spent", 0) or 0), "元"),
-        _card("screen_minutes", "smartphone", "屏幕", _fmt_min(stats.get("screen_minutes", 0)), ""),
-        _card("notification_count", "bell", "通知", stats.get("notification_count", 0) or 0, "条"),
-        _card("sleep_hours", "moon", "睡眠", round(stats.get("sleep_hours", 0) or 0, 1), "小时"),
+        {"key": "steps", "icon": "footprints", "label": "步数", "value": stats.get("steps", 0) or 0, "unit": "步"},
+        {"key": "coding_minutes", "icon": "code-2", "label": "编码", "value": _fmt_min(stats.get("coding_minutes", 0)), "unit": ""},
+        {"key": "total_spent", "icon": "shopping-cart", "label": "消费", "value": int(stats.get("total_spent", 0) or 0), "unit": "元"},
+        {"key": "screen_minutes", "icon": "smartphone", "label": "屏幕", "value": _fmt_min(stats.get("screen_minutes", 0)), "unit": ""},
+        {"key": "notification_count", "icon": "bell", "label": "通知", "value": stats.get("notification_count", 0) or 0, "unit": "条"},
+        {"key": "sleep_hours", "icon": "moon", "label": "睡眠", "value": round(stats.get("sleep_hours", 0) or 0, 1), "unit": "小时"},
     ]
 
 
 @app.get("/overview/{user_id}")
 async def get_overview(user_id: str, date: str | None = None):
-    """Get overview. Served from cache, falls back to stats computation. Never calls AI."""
+    """[Compat] Returns overview text + stat cards. Delegate to daily summary cache."""
     target_date = date or today_str()
-
-    # 1. Try cache (from pipeline-generated daily summary)
     cached = await summary_cache.get(user_id, "daily", target_date)
-    if cached and cached.get("stats") and any(v for v in cached["stats"].values() if v):
-        yest_stats = cached.get("yest_stats")
+    if cached and cached.get("stats"):
         return {
             "date": target_date,
             "text": cached.get("overview"),
-            "cards": _build_overview_cards(cached["stats"], yest_stats),
+            "cards": _build_overview_cards(cached["stats"]),
         }
+    return {"date": target_date, "text": None, "cards": []}
 
-    # 2. Try stored daily summary event (for past days, old schema)
-    daily_events = await store.query(user_id, limit=10, event_type="ai.summary.daily")
-    for e in daily_events:
-        raw = e.get("raw_data", "{}")
-        if isinstance(raw, str):
-            try: raw = json.loads(raw)
-            except Exception: continue
-        if raw.get("date") == target_date and raw.get("stats") and any(
-            v for v in raw.get("stats", {}).values() if v
-        ):
-            return {
-                "date": target_date,
-                "text": raw.get("overview"),
-                "cards": _build_overview_cards(raw["stats"], raw.get("yest_stats")),
-            }
 
-    # 3. Fallback: compute stats, no AI text
+# ── Hourly Stats ─────────────────────────────────────────────
+
+@app.get("/hourly/{user_id}")
+async def get_hourly(user_id: str, date: str | None = None):
+    """Get hourly stats for a date. Returns all ai.stats.hourly blocks.
+
+    Each block contains: narrative, hourly/cumulative stats, git commits,
+    important notifications, browser visits, consumption items, patterns.
+    """
+    target_date = date or today_str()
     start, end = utc_range_for_local_date(target_date)
-    stats = compute_stats(await store.query_range(user_id, start=start, end=end, limit=2000))
+    rows = await store.query_range_all(user_id, start, end)
 
-    yest_date = (datetime.fromisoformat(target_date) - timedelta(days=1)).strftime("%Y-%m-%d")
-    ys, ye = utc_range_for_local_date(yest_date)
-    yest_stats = compute_stats(await store.query_range(user_id, start=ys, end=ye, limit=2000))
+    blocks = []
+    for row in rows:
+        if row.get("event_type") != "ai.stats.hourly":
+            continue
+        raw = row.get("raw_data", "{}")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:
+                continue
+        if raw.get("date") == target_date:
+            blocks.append(raw)
 
-    return {
-        "date": target_date,
-        "text": None,
-        "cards": _build_overview_cards(stats, yest_stats),
-    }
+    blocks.sort(key=lambda b: b.get("hour", 0))
+    return {"date": target_date, "blocks": blocks, "count": len(blocks)}
 
 
 # ── Unified Summary endpoints ────────────────────────────────

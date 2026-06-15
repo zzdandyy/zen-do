@@ -173,6 +173,11 @@ async def generate_summary(
     # 1. Fetch events
     events = await _fetch_events(store, user_id, period, target_date)
 
+    # ── Daily: read from hourly blocks ──
+    if period == "daily":
+        return await _generate_daily_from_hourly(store, user_id, target_date, summary_cache)
+
+    # ── Weekly / Monthly: read from daily/weekly summary text ──
     if not events:
         logger.info(f"Pipeline: no events for {period} {target_date}")
         return None
@@ -183,11 +188,7 @@ async def generate_summary(
     # 3. Build prompt
     system_prompt = PROMPTS.get(period, UNIFIED_SYSTEM_PROMPT)
 
-    if period == "interval":
-        user_prompt = (
-            f"{processed.prompt_context}\n\n请生成本时段的简短总结。"
-        )
-    elif period == "weekly":
+    if period == "weekly":
         user_prompt = (
             f"以下是本周 ({target_date}) 每天的数据摘要:\n\n"
             f"{processed.prompt_context}\n\n"
@@ -298,3 +299,128 @@ async def _fetch_events(store, user_id: str, period: str, target_date: str) -> l
         return await store.query_range_all(user_id, start)  # open-ended
 
     return []
+
+
+async def _generate_daily_from_hourly(
+    store, user_id: str, target_date: str, summary_cache=None
+) -> dict | None:
+    """Generate daily summary from ai.stats.hourly blocks (not raw events)."""
+    import json as _json
+
+    start, end = utc_range_for_local_date(target_date)
+    rows = await store.query_range_all(user_id, start, end)
+
+    # Collect hourly blocks for this date
+    blocks: list[dict] = []
+    for row in rows:
+        if row.get("event_type") != "ai.stats.hourly":
+            continue
+        raw = row.get("raw_data", "{}")
+        if isinstance(raw, str):
+            try:
+                raw = _json.loads(raw)
+            except Exception:
+                continue
+        if raw.get("date") == target_date:
+            blocks.append(raw)
+
+    blocks.sort(key=lambda b: b.get("hour", 0))
+
+    if not blocks:
+        logger.info(f"Daily: no hourly blocks for {target_date}")
+        return None
+
+    # Build prompt from hourly blocks
+    prompt_parts = [f"日期: {target_date}"]
+    prompt_parts.append(f"小时统计块: {len(blocks)} 个")
+    prompt_parts.append("")
+
+    # Aggregate cumulative stats from the last block
+    last_block = blocks[-1]
+    final_stats = last_block.get("raw_stats", {})
+    cumulative = last_block.get("cumulative", {})
+
+    prompt_parts.append("## 全天累计统计")
+    if cumulative:
+        for k, v in cumulative.items():
+            prompt_parts.append(f"- {k}: {v}")
+    prompt_parts.append("")
+
+    # Patterns from all blocks
+    all_patterns = []
+    for blk in blocks:
+        all_patterns.extend(blk.get("patterns", []))
+    if all_patterns:
+        prompt_parts.append("## 检测到的行为模式")
+        for p in all_patterns:
+            prompt_parts.append(f"- {p.get('start', '?')}-{p.get('end', '?')} [{p.get('type', '?')}] {p.get('description', '')}")
+        prompt_parts.append("")
+
+    # Hourly narratives
+    prompt_parts.append("## 每小时叙述")
+    for blk in blocks:
+        h = blk.get("hour", "?")
+        narrative = blk.get("narrative", "")
+        if narrative:
+            prompt_parts.append(f"  {h:02d}:00 — {narrative}")
+        # Add key events
+        commits = blk.get("git_commits", [])
+        for c in commits:
+            prompt_parts.append(f"    [git] {c.get('ts', '?')} {c.get('message', '')}")
+        notifs = blk.get("important_notifications", [])
+        for n in notifs:
+            prompt_parts.append(f"    [通知] {n.get('ts', '?')} {n.get('app', '')}: {n.get('title', '')}")
+        consumed = blk.get("consumption_items", [])
+        for co in consumed:
+            prompt_parts.append(f"    [消费] {co.get('ts', '?')} {co.get('item', '')} ¥{co.get('amount', 0)}")
+
+    prompt_parts.append("")
+    prompt_parts.append("请生成今天的日终总结 JSON。")
+
+    user_prompt = "\n".join(prompt_parts)
+
+    try:
+        result = await call_llm_json(
+            user_prompt,
+            system=UNIFIED_SYSTEM_PROMPT,
+            model=DEFAULT_MODEL,
+            max_tokens=3072,
+        )
+    except Exception as e:
+        logger.error(f"Daily from hourly AI call failed for {target_date}: {e}")
+        return None
+
+    # Build unified result
+    unified = {
+        "date": target_date,
+        "period": "daily",
+        "overview": result.get("overview") if isinstance(result, dict) else None,
+        "insights": result.get("insights", []) if isinstance(result, dict) else [],
+        "summary": result.get("summary", "") if isinstance(result, dict) else "",
+        "stats": final_stats,
+        "event_count": sum(b.get("event_count", 0) for b in blocks),
+        "noise_count": sum(b.get("noise_count", 0) for b in blocks),
+        "patterns": all_patterns,
+    }
+
+    # Store in DB
+    import uuid as _uuid
+    msg = Message(
+        msg_id=str(_uuid.uuid4()),
+        msg_type=MsgType.EVENT,
+        sender=Sender.SERVER,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        payload={
+            "event_id": str(_uuid.uuid4()),
+            "event_type": "ai.summary.daily",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "raw": unified,
+        },
+    )
+    await store.insert(user_id, msg)
+    logger.info(f"Daily from hourly: {target_date} ({len(blocks)} blocks, {len(unified['summary'])} chars)")
+
+    if summary_cache:
+        summary_cache.put("daily", target_date, unified)
+
+    return unified

@@ -132,12 +132,38 @@ def _get_active_window() -> tuple[str | None, str | None]:
 
     elif system == "Linux":
         try:
-            result = subprocess.run(
-                ["xdotool", "getactivewindow", "getwindowname"],
-                capture_output=True, text=True, timeout=3
+            # Get window class (actual app name) and title
+            active_id = subprocess.run(
+                ["xdotool", "getactivewindow"],
+                capture_output=True, text=True, timeout=2
             )
-            if result.returncode == 0:
-                return "Linux App", result.stdout.strip()
+            if active_id.returncode != 0 or not active_id.stdout.strip():
+                return None, None
+            wid = active_id.stdout.strip()
+
+            # Get window title
+            title_result = subprocess.run(
+                ["xdotool", "getwindowname", wid],
+                capture_output=True, text=True, timeout=2
+            )
+            title = title_result.stdout.strip() if title_result.returncode == 0 else ""
+
+            # Get window class (WM_CLASS) — this is the real app name
+            class_result = subprocess.run(
+                ["xprop", "-id", wid, "WM_CLASS"],
+                capture_output=True, text=True, timeout=2
+            )
+            app = "Linux App"
+            if class_result.returncode == 0:
+                # Output format: WM_CLASS(STRING) = "instance", "class"
+                # The second quoted string is the app class
+                import re
+                match = re.search(r'WM_CLASS.*"([^"]*)",\s*"([^"]*)"', class_result.stdout)
+                if match:
+                    app = match.group(2) or match.group(1) or app
+
+            if title:
+                return app, title
         except Exception:
             pass
         return None, None

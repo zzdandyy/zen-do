@@ -16,6 +16,8 @@ class DeviceStateCollector(
 
     private var lastBatteryLevel: Float = -1f
     private var lastCharging: Boolean = false
+    private var pendingScreenOn: Event? = null
+    private var screenOnTime = 0L
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -28,18 +30,30 @@ class DeviceStateCollector(
                     eventType = "android.device.shutdown",
                     rawData = "{}"
                 )
-                Intent.ACTION_SCREEN_ON -> Event.create(
-                    eventType = "android.device.screen_on",
-                    rawData = "{}"
-                )
-                Intent.ACTION_SCREEN_OFF -> Event.create(
-                    eventType = "android.device.screen_off",
-                    rawData = "{}"
-                )
-                Intent.ACTION_USER_PRESENT -> Event.create(
-                    eventType = "android.device.unlock",
-                    rawData = "{}"
-                )
+                Intent.ACTION_SCREEN_ON -> {
+                    // Buffer screen_on, emit only if not cancelled by quick screen_off
+                    val ev = Event.create(eventType = "android.device.screen_on", rawData = "{}")
+                    pendingScreenOn = ev
+                    screenOnTime = System.currentTimeMillis()
+                    null // don't emit yet
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    // If screen_off within 3 seconds of screen_on and no unlock → false touch
+                    if (pendingScreenOn != null && (System.currentTimeMillis() - screenOnTime) < 3000) {
+                        pendingScreenOn = null
+                        null // suppress both events
+                    } else {
+                        pendingScreenOn?.let { pipeline.offer(it) }
+                        pendingScreenOn = null
+                        Event.create(eventType = "android.device.screen_off", rawData = "{}")
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    // Unlock confirms real interaction — flush pending screen_on
+                    pendingScreenOn?.let { pipeline.offer(it) }
+                    pendingScreenOn = null
+                    Event.create(eventType = "android.device.unlock", rawData = "{}")
+                }
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                     val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)

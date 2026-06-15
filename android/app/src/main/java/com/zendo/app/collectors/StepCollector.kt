@@ -13,7 +13,8 @@ import org.json.JSONObject
 class StepCollector(
     private val context: Context,
     private val pipeline: EventPipeline,
-    private val intervalMs: Long = 600_000L // 10 minutes
+    private val intervalMs: Long = 300_000L, // 5 minutes
+    private val minDelta: Int = 50 // minimum step change to emit
 ) : EventCollector {
     override val name = "Steps"
 
@@ -21,26 +22,14 @@ class StepCollector(
     private val stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastSteps = -1
+    private var lastEmittedSteps = -1
     private var isRunning = false
 
+    // Passive listener — only reads current value, does NOT emit events
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             if (!isRunning) return
-            val steps = event.values[0].toInt()
-            if (lastSteps > 0 && steps != lastSteps) {
-                val delta = steps - lastSteps
-                if (delta > 0) {
-                    pipeline.offer(Event.create(
-                        eventType = "android.sensor.steps",
-                        rawData = JSONObject().apply {
-                            put("cumulative_steps", steps)
-                            put("since_boot_ms", SystemClock.elapsedRealtime())
-                            put("source", "counter_sensor")
-                        }.toString()
-                    ))
-                }
-            }
-            lastSteps = steps
+            lastSteps = event.values[0].toInt()
         }
 
         override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
@@ -49,16 +38,19 @@ class StepCollector(
     override fun start() {
         if (stepSensor == null) return
         isRunning = true
-        sensorManager.registerListener(listener, stepSensor, SensorManager.SENSOR_DELAY_NORMAL)
-        // Periodic snapshot (step counter only updates on change, not polled)
+        // Register listener at low frequency — only to track latest value
+        sensorManager.registerListener(listener, stepSensor, SensorManager.SENSOR_DELAY_UI)
+        // Periodic snapshot with delta threshold
         scope.launch {
             while (isActive && isRunning) {
                 delay(intervalMs)
-                if (stepSensor != null && lastSteps > 0) {
+                val current = lastSteps
+                if (current > 0 && (current - lastEmittedSteps) >= minDelta) {
+                    lastEmittedSteps = current
                     pipeline.offer(Event.create(
                         eventType = "android.sensor.steps",
                         rawData = JSONObject().apply {
-                            put("cumulative_steps", lastSteps)
+                            put("cumulative_steps", current)
                             put("since_boot_ms", SystemClock.elapsedRealtime())
                             put("source", "counter_sensor")
                         }.toString()

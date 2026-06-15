@@ -71,6 +71,8 @@ class SystemSettingsCollector(
         } catch (_: Exception) {}
     }
 
+    private var lastDndTime = 0L
+
     private fun checkDnd() {
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
@@ -82,8 +84,11 @@ class SystemSettingsCollector(
                 android.app.NotificationManager.INTERRUPTION_FILTER_ALARMS -> "alarms"
                 else -> "unknown"
             }
-            if (filter != lastDndMode) {
+            val now = System.currentTimeMillis()
+            // Only emit on actual mode change, with 5-minute cooldown
+            if (filter != lastDndMode && (now - lastDndTime) >= 300_000L) {
                 lastDndMode = filter
+                lastDndTime = now
                 pipeline.offer(Event.create(
                     eventType = "android.device.dnd_changed",
                     rawData = JSONObject().apply {

@@ -75,6 +75,9 @@ class EventPreprocessor:
         """Main entry point. Returns a ProcessedDay ready for AI prompt building."""
         total = len(events)
 
+        # 0. Clear state from previous calls (must run before _filter_noise)
+        self._clear_buckets()
+
         # 1. Noise filtering
         signal, noise_count = self._filter_noise(events)
 
@@ -82,7 +85,7 @@ class EventPreprocessor:
         day_stats = stats_module.compute_stats(signal)
 
         # 3. Pattern detection
-        patterns = self._detect_patterns(signal, date_str)
+        patterns = self._detect_patterns(signal, date_str, stats=day_stats)
 
         # 4. Hourly bucketing
         hourly = self._bucket_by_hour(signal, date_str)
@@ -154,6 +157,30 @@ class EventPreprocessor:
                 else:
                     noise_count += 1
 
+            elif et == "android.device.dnd_changed":
+                if self._keep_dnd(e):
+                    signal.append(e)
+                else:
+                    noise_count += 1
+
+            elif et == "android.notification.removed":
+                if self._keep_notification_removed(e):
+                    signal.append(e)
+                else:
+                    noise_count += 1
+
+            elif et == "desktop.browser.idle":
+                if self._keep_browser_idle(e):
+                    signal.append(e)
+                else:
+                    noise_count += 1
+
+            elif et == "desktop.clipboard.copy":
+                if self._keep_clipboard(e):
+                    signal.append(e)
+                else:
+                    noise_count += 1
+
             else:
                 signal.append(e)
 
@@ -166,6 +193,10 @@ class EventPreprocessor:
     _foreground_windows: dict = {}
     _brightness_windows: dict = {}
     _last_wifi_state: str = ""
+    _last_dnd_mode: str = ""
+    _clipboard_buckets: dict = {}
+    _notification_removed_buckets: dict = {}
+    _browser_idle_buckets: dict = {}
 
     def _minute_bucket(self, ts: str) -> str:
         """Return 'YYYY-MM-DDTHH:MM_bucket' — 5-minute bucket."""
@@ -184,6 +215,10 @@ class EventPreprocessor:
         self._foreground_windows.clear()
         self._brightness_windows.clear()
         self._last_wifi_state = ""
+        self._last_dnd_mode = ""
+        self._clipboard_buckets.clear()
+        self._notification_removed_buckets.clear()
+        self._browser_idle_buckets.clear()
 
     def _keep_system_stats(self, e: dict) -> bool:
         """Keep at most 1 system.stats per 5-minute window."""
@@ -260,9 +295,45 @@ class EventPreprocessor:
         self._brightness_windows[bucket] = True
         return True
 
+    def _keep_dnd(self, e: dict) -> bool:
+        """Keep only when mode actually changes."""
+        raw = parse_raw(e)
+        mode = raw.get("mode", "")
+        if mode == self._last_dnd_mode:
+            return False
+        self._last_dnd_mode = mode
+        return True
+
+    def _keep_notification_removed(self, e: dict) -> bool:
+        """Keep at most 1 removed event per 5-minute window (they're all noise)."""
+        bucket = self._minute_bucket(e.get("timestamp", ""))
+        if bucket in self._notification_removed_buckets:
+            return False
+        self._notification_removed_buckets[bucket] = True
+        return True
+
+    def _keep_browser_idle(self, e: dict) -> bool:
+        """Keep at most 1 browser idle event per 5-minute window."""
+        bucket = self._minute_bucket(e.get("timestamp", ""))
+        if bucket in self._browser_idle_buckets:
+            return False
+        self._browser_idle_buckets[bucket] = True
+        return True
+
+    def _keep_clipboard(self, e: dict) -> bool:
+        """Dedup clipboard copies with same content within 5-minute window."""
+        raw = parse_raw(e)
+        preview = raw.get("text_preview", "")[:80]
+        bucket = self._minute_bucket(e.get("timestamp", ""))
+        key = f"{bucket}:{preview}"
+        if key in self._clipboard_buckets:
+            return False
+        self._clipboard_buckets[key] = True
+        return True
+
     # ── Stage 2: Pattern Detection ──────────────────────────
 
-    def _detect_patterns(self, events: list[dict], date_str: str) -> list[DetectedPattern]:
+    def _detect_patterns(self, events: list[dict], date_str: str, stats: dict | None = None) -> list[DetectedPattern]:
         """Detect behavioral patterns from signal events using rule-based logic."""
         self._clear_buckets()
         patterns: list[DetectedPattern] = []
@@ -284,11 +355,18 @@ class EventPreprocessor:
         # Work sessions: coding app foreground sustained > 15 min
         patterns.extend(self._detect_work_sessions(fg_events))
 
-        # Nap: lock → unlock gap 10min-2h during 12-15 local
-        patterns.extend(self._detect_naps(screen_events, date_str))
-
-        # Sleep: lock → unlock gap > 2h during 0-6 local
-        patterns.extend(self._detect_sleep(screen_events, date_str))
+        # Sleep & nap: use stats' idle_segments (sliding window, no hardcoded hours)
+        if stats and stats.get("idle_segments"):
+            for seg in stats["idle_segments"]:
+                patterns.append(DetectedPattern(
+                    type=seg["type"],
+                    start_time=seg["start"],
+                    end_time=seg["end"],
+                    duration_minutes=seg["duration_minutes"],
+                    confidence=seg.get("confidence", "medium"),
+                    description=f"{'睡眠' if seg['type'] == 'sleep' else '休息'} {seg['duration_minutes']} 分钟"
+                        + (f" (光照 {seg['avg_light_lux']} lux)" if seg.get("avg_light_lux") is not None else ""),
+                ))
 
         # Exercise: steps growing + activity=walking/running > 10 min
         patterns.extend(self._detect_exercise(step_events, activity_events))
@@ -431,85 +509,6 @@ class EventPreprocessor:
                     confidence="high",
                     description=f"专注编码 {dur} 分钟",
                 ))
-
-        return patterns
-
-    def _detect_naps(self, screen_events, date_str: str) -> list[DetectedPattern]:
-        """Detect naps: lock→unlock gap 10min-2h between 12:00-15:00 local."""
-        patterns = []
-        for i, e in enumerate(screen_events):
-            et = e.get("event_type", "")
-            if et not in ("desktop.system.lock", "android.device.screen_off"):
-                continue
-            ts = e.get("timestamp", "")
-            try:
-                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                hour = dt.astimezone(LOCAL_TZ).hour
-                if hour < 12 or hour > 15:
-                    continue
-            except (ValueError, TypeError):
-                continue
-
-            # Find next unlock
-            for j in range(i + 1, len(screen_events)):
-                next_et = screen_events[j].get("event_type", "")
-                if next_et in ("desktop.system.unlock", "android.device.unlock",
-                               "android.device.screen_on"):
-                    try:
-                        next_dt = datetime.fromisoformat(
-                            screen_events[j].get("timestamp", "").replace("Z", "+00:00"))
-                        gap = (next_dt - dt).total_seconds() / 60
-                        if 10 <= gap <= 120:
-                            patterns.append(DetectedPattern(
-                                type="nap",
-                                start_time=dt.astimezone(LOCAL_TZ).strftime("%H:%M"),
-                                end_time=next_dt.astimezone(LOCAL_TZ).strftime("%H:%M"),
-                                duration_minutes=int(gap),
-                                confidence="high",
-                                description=f"午休 {int(gap)} 分钟",
-                            ))
-                    except (ValueError, TypeError):
-                        pass
-                    break
-
-        return patterns
-
-    def _detect_sleep(self, screen_events, date_str: str) -> list[DetectedPattern]:
-        """Detect sleep: lock→unlock gap > 2h during 0-6 local."""
-        patterns = []
-        for i, e in enumerate(screen_events):
-            et = e.get("event_type", "")
-            if et not in ("desktop.system.lock", "android.device.screen_off"):
-                continue
-            ts = e.get("timestamp", "")
-            try:
-                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                hour = dt.astimezone(LOCAL_TZ).hour
-                if hour > 6:
-                    continue
-            except (ValueError, TypeError):
-                continue
-
-            for j in range(i + 1, len(screen_events)):
-                next_et = screen_events[j].get("event_type", "")
-                if next_et in ("desktop.system.unlock", "android.device.unlock",
-                               "android.device.screen_on"):
-                    try:
-                        next_dt = datetime.fromisoformat(
-                            screen_events[j].get("timestamp", "").replace("Z", "+00:00"))
-                        gap = (next_dt - dt).total_seconds() / 60
-                        if gap >= 120:
-                            patterns.append(DetectedPattern(
-                                type="sleep",
-                                start_time=dt.astimezone(LOCAL_TZ).strftime("%H:%M"),
-                                end_time=next_dt.astimezone(LOCAL_TZ).strftime("%H:%M"),
-                                duration_minutes=int(gap),
-                                confidence="high",
-                                description=f"夜间睡眠 {gap / 60:.1f} 小时",
-                            ))
-                    except (ValueError, TypeError):
-                        pass
-                    break
 
         return patterns
 

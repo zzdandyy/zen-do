@@ -46,12 +46,14 @@ cd android && ./gradlew assembleDebug  # Build Android APK alone
 - `server/main.py` — FastAPI entry point, WS handler, REST API, lifespan (scheduler setup)
 - `server/hub.py` — WebSocket device pair connection hub
 - `server/store.py` — SQLite event store (WAL mode, aiosqlite)
-- `server/scheduler.py` — Cron scheduler (daily + interval + hourly tasks)
-- `server/ai/client.py` — DeepSeek LLM client (Anthropic-compatible API, 2 models)
-- `server/stats.py` — Event aggregation: steps, coding minutes, spending, screen time, sleep, top apps, etc.
-- `server/ai/summarizer.py` — Event→markdown summary (`_format_events_for_prompt()` handles 40+ event types)
+- `server/scheduler.py` — Cron scheduler (every_interval + every_day)
+- `server/stats.py` — Event aggregation: steps, coding, spending, screen, sleep (sliding window), top apps
+- `server/preprocessor.py` — Noise filter (5-min bucket dedup for 10 event types), stats computation
+- `server/pipeline.py` — Daily/weekly/monthly AI summary generation
+- `server/ai/hourly.py` — Hourly AI stats: event→text formatting (`_format_event()` handles 40+ event types), LLM call, JSON output
+- `server/ai/client.py` — DeepSeek LLM client (Anthropic-compatible API, single model)
 - `server/ai/voice_parser.py` — Transcript → todos/consumptions/commands/notes
-- `server/ai/insights.py` — Compare today vs yesterday stats, generate 2-5 observations
+- `server/summary_store.py` — LRU cache for AI summaries with DB fallback
 
 ### Desktop Agent
 - `desktop-agent/main.py` — Agent orchestrator, wires all monitors
@@ -92,11 +94,20 @@ Device WS → hub.connect() → receive loop:
   COMMAND_RESULT → store.insert() → relay to mobile
   HEARTBEAT    → ACK
 
-Scheduler:
-  every 1h    → _interval_summary_job() → generate_interval_summary()
-  daily 0:00  → _daily_summary_job() → generate_daily_summary()
-  daily 0:05  → _weekly_summary_job() → generate_weekly_summary() (Monday-gated)
-  daily 0:10  → _monthly_summary_job() → generate_monthly_summary() (1st-gated)
+Three-layer AI pipeline:
+  every hour :01 → _hourly_job() → generate_hourly_stats()
+    Raw events → noise filter → AI call (PRO) → ai.stats.hourly
+    Includes previous 1-2 hourly blocks as context (sliding window)
+
+  daily 00:01 (chained from 23:00 hourly job) → _daily_job()
+    Reads 24 ai.stats.hourly blocks → AI call (PRO) → ai.summary.daily
+    Output: {overview, insights, summary, stats}
+
+  weekly 0:05 (Monday-gated) → _weekly_job()
+    Reads daily summaries → AI call → ai.summary.weekly
+
+  monthly 0:10 (1st-gated) → _monthly_job()
+    Reads weekly summaries → AI call → ai.summary.monthly
 ```
 
 ## REST API
@@ -104,10 +115,15 @@ Scheduler:
 | Method | Path | Notes |
 |--------|------|-------|
 | GET | `/events/{user_id}?limit=50&cursor=` | Cursor pagination, returns `next_cursor` |
-| GET | `/overview/{user_id}?date=` | AI overview text + structured stat cards (semantic icon IDs) |
-| GET | `/stats/{user_id}?period=&with_insights=` | Aggregated stats with optional AI insights |
-| POST | `/summary/{user_id}/{date}` | Trigger daily summary generation |
-| POST | `/parse-voice/{user_id}` | Trigger voice parsing |
+| GET | `/events/{user_id}/hour?date=&hour=` | Raw events for a specific Beijing hour |
+| GET | `/hourly/{user_id}?date=` | All ai.stats.hourly blocks for a date (narrative + stats + events) |
+| GET | `/stats/{user_id}?period=today` | Aggregated stats (reads hourly cache for today, compute for past) |
+| GET | `/overview/{user_id}?date=` | [Compat] Delegates to daily summary cache, returns text + cards |
+| GET | `/summary/{user_id}/{period}?date=` | Cached summary (daily/weekly/monthly). Never calls AI on demand |
+| POST | `/summary/{user_id}/{period}/{date}` | Manually trigger summary generation for any period |
+| POST | `/summary/{user_id}/{date}` | [Backward compat] Trigger daily summary |
+| POST | `/parse-voice/{user_id}?event_id=` | Trigger voice parsing |
+| POST | `/audio/{user_id}` | Upload audio file from Android |
 
 ## Complete Event Catalog
 
@@ -180,12 +196,13 @@ Scheduler:
 
 ### 💻 Desktop (14 event types)
 
-**Work (6)**
+**Work (7)**
 | Event Type | Source | Data Fields |
 |-----------|--------|-------------|
 | `desktop.file.edit` | FileWatcher | period, files[], count |
-| `desktop.app.foreground` | ActivityMonitor | app_name, window_title, duration_s |
-| `desktop.git.commit` | git hook | repo, branch, message |
+| `desktop.app.foreground` | ActivityMonitor | app_name, window_title, duration_s, ide_project, ide_name |
+| `desktop.git.commit` | git hook | repo, branch, message, diff_stat |
+| `desktop.git.merge` | git hook | repo, branch, message, diff_stat |
 | `desktop.git.branch` | git hook | repo, from_branch, to_branch |
 | `desktop.shell.command` | shell hook | cmd, cwd, ts |
 | `desktop.clipboard.copy` | ClipboardMonitor | length, text_preview |
@@ -208,11 +225,13 @@ Scheduler:
 | `desktop.usb.devices` | SystemMonitor | devices[], device_count |
 | `desktop.media.playback` | SystemMonitor | source, title, artist, position_s |
 
-### 🤖 AI Generated (3)
+### 🤖 AI Generated (6)
 | Event Type | Source | Data Fields |
 |-----------|--------|-------------|
-| `ai.summary.daily` | summarizer | date, summary, event_count |
-| `ai.summary.interval` | summarizer | window_start, window_end, summary, event_count |
+| `ai.stats.hourly` | hourly.py | date, hour, window, narrative, hourly{}, cumulative{}, top_apps[], git_commits[], important_notifications[], browser_visits[], consumption_items[], patterns[] |
+| `ai.summary.daily` | pipeline.py | date, period, overview, insights[], summary, stats{} |
+| `ai.summary.weekly` | pipeline.py | date, period, overview, insights[], summary |
+| `ai.summary.monthly` | pipeline.py | date, period, overview, insights[], summary |
 | `ai.parsed` | voice_parser + text | result_type (consumption/todo/note/command), data{} |
 
 ## Deployment
@@ -234,30 +253,34 @@ Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL v
 
 ## AI Prompt Design
 
-### Summarizer (`server/ai/summarizer.py`)
+All AI calls use `deepseek-v4-pro` model. DeepSeek thinking must be disabled via `"thinking": {"type": "disabled"}`.
 
-1. **SYSTEM_PROMPT** (daily summary) — Explains user is a commuting programmer, lists all 40+ event types in 10 categories, teaches temporal reasoning (commute/work/lunch/after-work patterns), instructs cross-device correlation (phone + desktop events together), and requests timeline narrative output.
+### Hourly Stats (`server/ai/hourly.py`)
 
-2. **INTERVAL_SYSTEM_PROMPT** (1h snapshot) — Shorter, time-aware, focuses on 1-2 sentence activity summary per hour block.
+**HOURLY_SYSTEM_PROMPT** — Explains event types, teaches the AI to extract important notifications (payment, alarm, weather), detect consumption items, mark rest/commute patterns. Outputs structured JSON: `{narrative, hourly, cumulative, top_apps, git_commits, important_notifications, consumption_items, patterns}`.
 
-3. **WEEKLY_SYSTEM_PROMPT** — Aggregates 7 daily summaries into a weekly trend report.
+**Input**: Raw signal events for one hour (text-formatted via `_format_event()`) + previous 1-2 `ai.stats.hourly` complete blocks as context + previous cumulative stats.
 
-4. **MONTHLY_SYSTEM_PROMPT** — Aggregates weekly summaries into a monthly overview.
+**`_format_event()`** — Converts a single event row to a human-readable Chinese line. Handles 40+ event types. Skips noise (notification.removed, browser.idle). Returns None for skipped events.
 
-5. **`_format_events_for_prompt()`** — Converts each event row to a human-readable Chinese line with local time prefix (UTC+8). Battery values are multiplied by 100. Unknown types fall through to raw JSON.
+Empty hours (0 events) skip AI call, write a minimal block with zero stats and previous cumulative.
 
-### Insights (`server/ai/insights.py`)
-Generates 2-5 actionable observations by comparing today's stats with yesterday's. Each insight has type (health/work/consumption/anomaly/achievement), level (info/warning/praise), title, detail, and optional suggestion.
+### Daily Report (`server/pipeline.py`)
 
-### Overview (`server/main.py` — `get_overview`)
-Calls FAST_MODEL with today's vs yesterday's stats to produce a 2-3 sentence warm Chinese overview. Returns structured stat cards with comparison data. Falls back to cards-only if no API key.
+**UNIFIED_SYSTEM_PROMPT** — Receives 24 `ai.stats.hourly` blocks (not raw events). Outputs JSON: `{overview, insights, summary}`.
+
+**Input**: Aggregated hourly narratives + cumulative stats + git commits + important notifications + consumption items from all 24 blocks. Much shorter than raw event dump — about 100 lines vs 1900.
+
+### Weekly / Monthly (`server/pipeline.py`)
+
+Read daily summary text (not hourly blocks). Weekly summarizes 7 daily reports; monthly summarizes weekly reports.
 
 Key design decisions:
-- Prompts include user context (programmer, commutes) so AI understands behavioral patterns
-- Timestamps converted to Beijing time (UTC+8) before reaching AI
-- System prompt explicitly tells AI to extract consumption from payment-app notifications
-- Voice/text/overview use fast model (deepseek-v4-flash), summaries use pro model (deepseek-v4-pro)
-- DeepSeek thinking must be disabled via `"thinking": {"type": "disabled"}`
+- Three-layer architecture: hourly (raw events + context → structured JSON) → daily (24 hourly blocks → overview + insights + summary) → weekly/monthly (daily text → trend report)
+- Each layer depends only on the layer above, never on raw events directly
+- Notification content (title + text) is preserved in hourly blocks so AI can extract payments, alarms, weather
+- All times Beijing time (UTC+8)
+- Sleep detection uses sliding windows (no hardcoded hour ranges), based on screen gaps > 10 min + ambient light + steps
 
 ## Config
 

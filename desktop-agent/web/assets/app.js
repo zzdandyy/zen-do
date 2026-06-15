@@ -31,7 +31,7 @@
   const state = {
     serverUrl: localStorage.getItem('zendo_server') || window.ZENDO_API_URL || 'http://localhost:8765',
     currentDate: new Date().toISOString().slice(0,10), loading: false, error: null, connected: false,
-    intervals: [], summaryText: '', overviewData: null, insights: [],
+    hourlyBlocks: [], dailyData: null, summaryText: '',
     summaryType: 'day', // day | week | month
   };
 
@@ -70,22 +70,17 @@
 
   // ─── Data Loading ────────────────────────────
 
-  async function loadIntervals() {
-    // Fetch only interval summaries for the date
-    const all = await api(`/events/default?type=ai.summary.interval&limit=50`);
-    state.intervals = (all.events || []).filter(e => (e.timestamp || '').startsWith(state.currentDate));
-  }
-
-  async function loadOverview() {
-    try { state.overviewData = await api(`/overview/default?date=${state.currentDate}`); }
-    catch (_) { state.overviewData = null; }
-  }
-
-  async function loadInsights() {
+  async function loadHourly() {
     try {
-      const data = await api(`/stats/default?period=today&with_insights=true&date=${state.currentDate}`);
-      state.insights = data.insights || [];
-    } catch (_) { state.insights = []; }
+      const data = await api(`/hourly/default?date=${state.currentDate}`);
+      state.hourlyBlocks = data.blocks || [];
+    } catch (_) { state.hourlyBlocks = []; }
+  }
+
+  async function loadDaily() {
+    try {
+      state.dailyData = await api(`/summary/default/daily?date=${state.currentDate}`);
+    } catch (_) { state.dailyData = null; }
   }
 
   function switchSummary(type) {
@@ -110,7 +105,7 @@
 
   async function refresh() {
     state.loading = true; state.error = null; updateDateLabel();
-    try { await Promise.all([loadIntervals(), loadOverview(), loadInsights(), loadSummary()]); }
+    try { await Promise.all([loadHourly(), loadDaily(), loadSummary()]); }
     catch (e) { state.error = e.message; }
     state.loading = false;
     render();
@@ -131,7 +126,7 @@
 
   async function genSummary() {
     D('btnGenSummary').textContent = '生成中…'; D('btnGenSummary').disabled = true;
-    try { await api(`/summary/default/${state.currentDate}`, { method: 'POST' }); await refresh(); }
+    try { await api(`/summary/default/daily/${state.currentDate}`, { method: 'POST' }); await refresh(); }
     catch (e) { state.error = '生成失败: ' + e.message; }
     D('btnGenSummary').textContent = '生成日终总结'; D('btnGenSummary').disabled = false;
   }
@@ -144,47 +139,44 @@
     const existing = block.querySelector('.raw-events');
     if (existing) { existing.remove(); cardEl.classList.remove('expanded'); return; }
 
-    const loading = document.createElement('div');
-    loading.className = 'load-more'; loading.textContent = '加载中…';
-    block.appendChild(loading);
+    const blk = state.hourlyBlocks.find(b => b.hour === parseInt(hour));
+    if (!blk) return;
 
-    try {
-      const data = await api(`/events/default/hour?date=${state.currentDate}&hour=${parseInt(hour)}&limit=100`);
-      const events = data.events || [];
-      let html = '<div class="raw-events" style="max-height:400px;overflow-y:auto">';
-      if (!events.length) {
-        html += '<div class="empty-hint" style="padding:8px;font-size:12px">暂无事件</div>';
-      } else {
-        // Merge consecutive notifications
-        const merged = []; let pending = null;
-        for (const e of events) {
-          const raw = typeof e.raw_data === 'string' ? JSON.parse(e.raw_data || '{}') : (e.raw_data || {});
-          if (e.event_type === 'android.notification.posted') {
-            const app = raw.app_name || raw.package_name || '';
-            if (pending && pending.appKey === app + '|' + e.source) {
-              pending.count++; continue;
-            }
-            pending = { e, raw, appKey: app + '|' + e.source, count: 1 };
-            merged.push(pending);
-          } else { pending = null; merged.push({ e, raw, count: 1 }); }
-        }
-        html += merged.map(item => {
-          const e = item.e, raw = item.raw, time = utcToBeijingTime(e.timestamp);
-          if (item.count > 1 && item.appKey) {
-            return '<div class="raw-event">' + iconEl('messages-square', 're-icon') +
-              '<span class="re-title">' + item.count + ' 条通知 · ' + esc(raw.app_name || raw.package_name || '') + '</span>' +
-              '<span class="re-time">' + time + '</span></div>';
-          }
-          return '<div class="raw-event">' + iconEl(ICONS[e.event_type] || 'help-circle', 're-icon') +
-            '<span class="re-title">' + esc(fmtTitle(e, raw)) + '</span>' +
-            '<span class="re-time">' + time + '</span></div>';
-        }).join('');
-      }
-      html += '</div>';
-      loading.insertAdjacentHTML('beforebegin', html);
-    } catch (_) {
-      loading.textContent = '加载失败';
+    let html = '<div class="raw-events" style="max-height:400px;overflow-y:auto;padding:8px">';
+
+    const commits = blk.git_commits || [];
+    if (commits.length) {
+      html += '<div class="re-section">Git 提交 (' + commits.length + ')</div>';
+      commits.forEach(c => {
+        html += '<div class="raw-event">' + iconEl('git-commit', 're-icon') +
+          '<span class="re-title">' + esc(c.message || '') + '</span>' +
+          '<span class="re-time">' + esc(c.ts || '') + (c.diff ? ' (' + c.diff + ')' : '') + '</span></div>';
+      });
     }
+
+    const notifs = blk.important_notifications || [];
+    if (notifs.length) {
+      html += '<div class="re-section">重要通知 (' + notifs.length + ')</div>';
+      notifs.forEach(n => {
+        html += '<div class="raw-event">' + iconEl('message-circle', 're-icon') +
+          '<span class="re-title">' + esc(n.app || '') + ': ' + esc(n.title || '') + '</span>' +
+          '<span class="re-time">' + esc(n.ts || '') + '</span></div>';
+      });
+    }
+
+    const consumed = blk.consumption_items || [];
+    if (consumed.length) {
+      html += '<div class="re-section">消费</div>';
+      consumed.forEach(co => {
+        html += '<div class="raw-event">' + iconEl('shopping-cart', 're-icon') +
+          '<span class="re-title">' + esc(co.item || '') + ' ¥' + (co.amount || 0) + '</span>' +
+          '<span class="re-time">' + esc(co.ts || '') + '</span></div>';
+      });
+    }
+
+    html += '</div>';
+    const loading = document.createElement('div');
+    loading.insertAdjacentHTML('beforebegin', html);
     loading.remove();
     cardEl.classList.add('expanded');
     if (window.lucide) lucide.createIcons();
@@ -197,14 +189,22 @@
     const key = card.dataset.key;
     const detail = D('cardDetail');
     if (detail.dataset.activeKey === key) { detail.style.display = 'none'; detail.dataset.activeKey = ''; return; }
-    const c = (state.overviewData?.cards || []).find(x => x.key === key);
+    const stats = state.dailyData?.stats || {};
+    const cardDefs = {
+      steps: {label:'步数', unit:'步', value: stats.steps || 0},
+      coding_minutes: {label:'编码', unit:'', value: fmtMin(stats.coding_minutes)},
+      total_spent: {label:'消费', unit:'元', value: Math.round(stats.total_spent || 0)},
+      screen_minutes: {label:'屏幕', unit:'', value: fmtMin(stats.screen_minutes)},
+      notification_count: {label:'通知', unit:'条', value: stats.notification_count || 0},
+      sleep_hours: {label:'睡眠', unit:'小时', value: (stats.sleep_hours || 0).toFixed(1)},
+    };
+    const c = cardDefs[key];
     if (!c) return;
     detail.dataset.activeKey = key; detail.style.display = 'block';
-    const iconName = CARD_ICONS[c.key] || c.icon || 'help-circle';
+    const iconName = CARD_ICONS[key] || 'help-circle';
     detail.innerHTML =
       '<div class="card-detail-header">' + iconEl(iconName, '') + ' ' + c.label + ' 详情</div>' +
-      '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>' +
-      (c.compare ? '<div class="card-detail-compare ' + (c.trend || '') + '">对比昨天：' + c.compare + '</div>' : '');
+      '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
     if (window.lucide) lucide.createIcons();
   };
 
@@ -236,71 +236,63 @@
     const el = D('timelineContent'), countEl = D('eventCount');
     if (state.loading) { el.innerHTML = Array(5).fill('<div class="skeleton"></div>').join(''); countEl.textContent = ''; return; }
 
-    // Group intervals by UTC+8 hour
-    const groups = {};
-    for (const s of state.intervals) {
-      try {
-        const raw = typeof s.raw_data === 'string' ? JSON.parse(s.raw_data) : (s.raw_data || {});
-        const ws = raw.window_start; const summary = raw.summary;
-        if (ws && summary) {
-          const h = utcToBeijingHour(ws);
-          if (!groups[h]) groups[h] = [];
-          groups[h].push({ summary, count: raw.event_count || 0, ts: s.timestamp });
-        }
-      } catch (_) {}
-    }
+    const blocks = state.hourlyBlocks;
+    countEl.textContent = blocks.length + ' 小时';
 
-    const hours = Object.keys(groups).sort();
-    countEl.textContent = hours.length + ' 快照';
-
-    if (!hours.length) {
+    if (!blocks.length) {
       el.innerHTML = '<div class="empty-hint">' + iconEl('moon', 'empty-icon') + '还没有记录</div>';
       return;
     }
 
     let html = '';
-    for (const h of hours) {
-      const items = groups[h];
+    for (const blk of blocks) {
+      const h = blk.hour;
       html += '<div class="activity-hour">' + h + ':00</div>';
-      for (const item of items) {
-        html += '<div class="activity-block" data-hour="' + h + '">' +
-          '<div class="activity-summary-card" onclick="window._loadHour(\'' + h + '\',this)">' +
-          '<div class="summary-text">' + esc(item.summary) + '</div>' +
-          '<div class="expand-hint"><span class="arrow">▸</span> 查看详情</div>' +
-          '</div></div>';
-      }
+      html += '<div class="activity-block" data-hour="' + h + '">' +
+        '<div class="activity-summary-card" onclick="window._loadHour(\'' + h + '\',this)">' +
+        '<div class="summary-text">' + esc(blk.narrative || '暂无叙述') + '</div>' +
+        '<div class="expand-hint"><span class="arrow">▸</span> 查看详情</div>' +
+        '</div></div>';
     }
     el.innerHTML = html;
   }
 
   function renderOverview() {
-    const ov = state.overviewData;
+    const ov = state.dailyData;
     // AI overview text
-    if (ov?.text) {
-      D('overviewText').innerHTML = '<p>' + esc(ov.text) + '</p>';
+    if (ov?.overview) {
+      D('overviewText').innerHTML = '<p>' + esc(ov.overview) + '</p>';
       D('overviewText').style.display = '';
     } else { D('overviewText').style.display = 'none'; }
 
-    // Clickable stat cards
-    if (ov?.cards?.length) {
-      D('statsGrid').innerHTML = '<div class="stats-grid">' + ov.cards.map(c => {
-        const trendClass = c.trend === 'up' ? 'up' : c.trend === 'down' ? 'down' : '';
+    // Build stat cards from stats
+    const stats = ov?.stats || {};
+    const cards = [
+      {key:'steps', icon:'footprints', label:'步数', value: stats.steps || 0, unit:'步'},
+      {key:'coding_minutes', icon:'code-2', label:'编码', value: fmtMin(stats.coding_minutes), unit:''},
+      {key:'total_spent', icon:'shopping-cart', label:'消费', value: Math.round(stats.total_spent || 0), unit:'元'},
+      {key:'screen_minutes', icon:'smartphone', label:'屏幕', value: fmtMin(stats.screen_minutes), unit:''},
+      {key:'notification_count', icon:'bell', label:'通知', value: stats.notification_count || 0, unit:'条'},
+      {key:'sleep_hours', icon:'moon', label:'睡眠', value: (stats.sleep_hours || 0).toFixed(1), unit:'小时'},
+    ];
+
+    if (cards.length) {
+      D('statsGrid').innerHTML = '<div class="stats-grid">' + cards.map(c => {
         const iconName = CARD_ICONS[c.key] || c.icon || 'help-circle';
         return '<div class="stat-card clickable" data-key="' + c.key + '" onclick="window._cardClick(this)">' +
           iconEl(iconName, 'stat-icon') +
-          '<div class="stat-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>' +
-          '<div class="stat-label">' + c.label +
-          (c.compare ? ' <span class="stat-compare ' + trendClass + '">' + c.compare + '</span>' : '') +
-          '</div></div>';
+          '<span class="stat-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></span>' +
+          '<span class="stat-label">' + c.label + '</span></div>';
       }).join('') + '</div>';
     } else { D('statsGrid').innerHTML = ''; }
 
     D('cardDetail').innerHTML = ''; D('cardDetail').style.display = 'none';
 
     // Insights
-    if (state.insights.length) {
+    const insights = ov?.insights || [];
+    if (insights.length) {
       const lvlI = { warning: 'alert-triangle', praise: 'trophy', info: 'info', anomaly: 'alert-circle' };
-      D('insightsList').innerHTML = state.insights.map(i =>
+      D('insightsList').innerHTML = insights.map(i =>
         '<div class="insight-card ' + (i.level || 'info') + '">' +
         '<div class="insight-header">' + iconEl(lvlI[i.level] || 'lightbulb', 'insight-level-icon') +
         '<span class="insight-title">' + esc(i.title) + '</span></div>' +
@@ -383,6 +375,7 @@
     h = '<p>' + h + '</p>'; h = h.replace(/<p>\s*<\/p>/g, '');
     return h;
   }
+  function fmtMin(m) { if (!m || m <= 0) return '—'; if (m >= 60) return (m/60).toFixed(1) + 'h'; return Math.round(m) + 'm'; }
   function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
   init();

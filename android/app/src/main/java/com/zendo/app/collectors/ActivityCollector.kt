@@ -20,36 +20,7 @@ class ActivityCollector(
 ) : EventCollector {
     override val name = "Activity"
 
-    private var lastActivity: String? = null
-    private var lastActivityTime = 0L
-
-    private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(ctx: Context, intent: Intent) {
-            if (intent.action != ACTION_ACTIVITY_RECEIVED) return
-            val result = ActivityTransitionResult.extractResult(intent) ?: return
-            for (event in result.transitionEvents) {
-                val type = activityName(event.activityType)
-                val now = System.currentTimeMillis()
-                val durationMs = if (lastActivity == type) now - lastActivityTime else 0
-
-                pipeline.offer(Event.create(
-                    eventType = "android.sensor.activity",
-                    rawData = JSONObject().apply {
-                        put("type", type)
-                        put("confidence", event.transitionType)
-                        put("duration_since_last_s", durationMs / 1000.0)
-                    }.toString()
-                ))
-
-                lastActivity = type
-                lastActivityTime = now
-            }
-        }
-    }
-
     override fun start() {
-        context.registerReceiver(receiver, IntentFilter(ACTION_ACTIVITY_RECEIVED), Context.RECEIVER_NOT_EXPORTED)
-
         val transitions = listOf(
             ActivityTransition.Builder()
                 .setActivityType(DetectedActivity.STILL)
@@ -74,10 +45,16 @@ class ActivityCollector(
         )
 
         val request = ActivityTransitionRequest(transitions)
+        val intent = Intent(context, ActivityReceiver::class.java).apply {
+            action = ACTION_ACTIVITY_RECEIVED
+        }
+        // Pass pipeline reference through companion for the static receiver
+        ActivityReceiver.pipeline = pipeline
+
         val pendingIntent = PendingIntent.getBroadcast(
             context,
             0,
-            Intent(context, ActivityReceiver::class.java).apply { action = ACTION_ACTIVITY_RECEIVED },
+            intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -98,7 +75,7 @@ class ActivityCollector(
             )
             ActivityRecognition.getClient(context).removeActivityTransitionUpdates(pendingIntent)
         } catch (_: Exception) {}
-        try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+        ActivityReceiver.pipeline = null
     }
 
     companion object {
@@ -107,9 +84,33 @@ class ActivityCollector(
 }
 
 class ActivityReceiver : BroadcastReceiver() {
+    companion object {
+        var pipeline: EventPipeline? = null
+        private var lastActivity: String? = null
+        private var lastActivityTime = 0L
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
-        // Handled by the collector's own receiver.
-        // This class exists only for the PendingIntent in AndroidManifest.
+        if (intent.action != ActivityCollector.ACTION_ACTIVITY_RECEIVED) return
+        val result = ActivityTransitionResult.extractResult(intent) ?: return
+        val p = pipeline ?: return
+        for (event in result.transitionEvents) {
+            val type = activityName(event.activityType)
+            val now = System.currentTimeMillis()
+            val durationMs = if (lastActivity == type) now - lastActivityTime else 0
+
+            p.offer(Event.create(
+                eventType = "android.sensor.activity",
+                rawData = JSONObject().apply {
+                    put("type", type)
+                    put("confidence", event.transitionType)
+                    put("duration_since_last_s", durationMs / 1000.0)
+                }.toString()
+            ))
+
+            lastActivity = type
+            lastActivityTime = now
+        }
     }
 }
 

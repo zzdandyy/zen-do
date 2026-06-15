@@ -66,11 +66,10 @@ def compute_stats(events: list[dict]) -> dict:
     battery_levels: list[float] = []
     battery_temps: list[float] = []
 
-    unlock_times: list[str] = []  # local timestamps
-    lock_times: list[str] = []
-    desktop_unlock_times: list[str] = []
-    desktop_lock_times: list[str] = []
-    screen_on_events: list[dict] = []
+    unlock_times: list[str] = []  # kept for backward compat
+    idle_boundaries: list[dict] = []  # {ts, type: "idle_start"|"active_start", source}
+    ambient_readings: list[dict] = []  # {ts, light_lux}
+    step_readings: list[dict] = []  # {ts, steps}
 
     prev_wifi_ssid: str | None = None
     wifi_disconnect_time: str | None = None
@@ -96,8 +95,10 @@ def compute_stats(events: list[dict]) -> dict:
         # ── Steps ──
         if event_type == "android.sensor.steps":
             s = raw.get("cumulative_steps", 0)
-            if isinstance(s, (int, float)) and s > stats["steps"]:
-                stats["steps"] = int(s)
+            if isinstance(s, (int, float)):
+                step_readings.append({"ts": ts, "steps": int(s)})
+                if s > stats["steps"]:
+                    stats["steps"] = int(s)
 
         # ── Activity type ──
         elif event_type == "android.sensor.activity":
@@ -132,19 +133,26 @@ def compute_stats(events: list[dict]) -> dict:
             if isinstance(temp, (int, float)):
                 battery_temps.append(temp)
 
-        # ── Screen on/off for screen time estimation ──
-        elif event_type == "android.device.screen_on":
-            screen_on_events.append({"ts": ts, "type": "on"})
+        # ── Screen on/off → idle boundary tracking ──
         elif event_type == "android.device.screen_off":
-            screen_on_events.append({"ts": ts, "type": "off"})
+            idle_boundaries.append({"ts": ts, "type": "idle_start", "source": "phone_screen"})
+        elif event_type == "android.device.screen_on":
+            idle_boundaries.append({"ts": ts, "type": "active_start", "source": "phone_screen"})
 
-        # ── Unlock / Lock for sleep detection ──
+        # ── Unlock / Lock → idle boundary tracking ──
         elif event_type == "android.device.unlock":
-            unlock_times.append(ts)
+            idle_boundaries.append({"ts": ts, "type": "active_start", "source": "phone_unlock"})
+            unlock_times.append(ts)  # backward compat
         elif event_type == "desktop.system.unlock":
-            desktop_unlock_times.append(ts)
+            idle_boundaries.append({"ts": ts, "type": "active_start", "source": "desktop"})
         elif event_type == "desktop.system.lock":
-            desktop_lock_times.append(ts)
+            idle_boundaries.append({"ts": ts, "type": "idle_start", "source": "desktop"})
+
+        # ── Ambient light for sleep context ──
+        elif event_type == "android.sensor.ambient":
+            light = raw.get("light_lux")
+            if light is not None:
+                ambient_readings.append({"ts": ts, "light_lux": light})
 
         # ── Desktop coding ──
         elif event_type == "desktop.app.foreground":
@@ -209,11 +217,11 @@ def compute_stats(events: list[dict]) -> dict:
     if battery_temps:
         stats["avg_battery_temp"] = round(sum(battery_temps) / len(battery_temps), 1)
 
-    # Sleep: find longest gap between consecutive lock→unlock in 0-6h range
-    stats["sleep_hours"] = _estimate_sleep(unlock_times, desktop_lock_times)
-
-    # Nap: find gaps between 12-15h local, 10min-2h range
-    stats["nap_hours"] = _estimate_nap(desktop_lock_times, desktop_unlock_times)
+    # Sleep & nap: sliding window detection (no hardcoded hour ranges)
+    sleep_hours, nap_hours, idle_segments = _detect_idle_periods(idle_boundaries, ambient_readings, step_readings)
+    stats["sleep_hours"] = sleep_hours
+    stats["nap_hours"] = nap_hours
+    stats["idle_segments"] = idle_segments
 
     # Top apps by duration
     stats["top_apps"] = sorted(
@@ -273,57 +281,129 @@ def _extract_domain(url: str) -> str:
         return ""
 
 
-def _estimate_sleep(unlock_times: list[str], desktop_lock_times: list[str]) -> float:
-    """Estimate sleep hours from first unlock of the day vs last lock previous night."""
-    if not unlock_times:
-        return 0.0
-    try:
-        # Sort unlocks, find the earliest after 4am local
-        morning_unlocks = []
-        for ts in unlock_times:
-            h = _local_hour(ts)
-            if 4 <= h <= 10:
-                morning_unlocks.append(ts)
-        if not morning_unlocks:
-            return 0.0
+def _detect_idle_periods(
+    idle_boundaries: list[dict],
+    ambient_readings: list[dict],
+    step_readings: list[dict],
+) -> tuple[float, float, list[dict]]:
+    """Detect sleep and nap periods from idle→active gaps. No hardcoded hour ranges.
 
-        earliest = min(morning_unlocks)
-        wake_dt = datetime.fromisoformat(earliest.replace("Z", "+00:00")).astimezone(LOCAL_TZ)
+    Uses sliding window: any gap between idle_start (screen_off / system.lock) and
+    active_start (screen_on / unlock) is evaluated regardless of time of day.
 
-        # Find last lock before wake time, within 12h
-        latest_lock = None
-        for ts in desktop_lock_times:
-            lock_dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(LOCAL_TZ)
-            gap = (wake_dt - lock_dt).total_seconds()
-            if 0 < gap < 43200:  # within 12h
-                if latest_lock is None or lock_dt > latest_lock:
-                    latest_lock = lock_dt
+    Classification:
+      - > 120 min  → sleep
+      - 10-120 min → nap
+      - < 10 min   → ignore (quick glance, accidental press)
 
-        if latest_lock:
-            return round((wake_dt - latest_lock).total_seconds() / 3600, 1)
-    except (ValueError, TypeError):
-        pass
-    return 0.0
+    Ambient light and steps are used as supporting evidence for confidence.
+    """
+    if not idle_boundaries:
+        return 0.0, 0.0, []
 
+    sorted_events = sorted(idle_boundaries, key=lambda e: e["ts"])
 
-def _estimate_nap(lock_times: list[str], unlock_times: list[str]) -> float:
-    """Estimate nap from gaps between lock→unlock during 12-15h local, 10min-2h."""
-    if not lock_times or not unlock_times:
-        return 0.0
-    total_nap = 0.0
-    try:
-        sorted_lock = sorted(lock_times)
-        for lt in sorted_lock:
-            h = _local_hour(lt)
-            if 12 <= h <= 15:
-                lock_dt = datetime.fromisoformat(lt.replace("Z", "+00:00"))
-                # Find the closest unlock after this lock
-                for ut in sorted(unlock_times):
-                    unlock_dt = datetime.fromisoformat(ut.replace("Z", "+00:00"))
-                    gap = (unlock_dt - lock_dt).total_seconds()
-                    if 600 < gap < 7200:  # 10min-2h
-                        total_nap += gap / 3600
-                        break
-    except (ValueError, TypeError):
-        pass
-    return round(total_nap, 1)
+    # Build lookup for ambient light during gaps
+    def _avg_light_between(start_dt: datetime, end_dt: datetime) -> float | None:
+        readings = []
+        for a in ambient_readings:
+            try:
+                at = datetime.fromisoformat(a["ts"].replace("Z", "+00:00"))
+                if start_dt <= at <= end_dt:
+                    readings.append(a["light_lux"])
+            except (ValueError, TypeError):
+                pass
+        return sum(readings) / len(readings) if readings else None
+
+    # Build lookup for step delta during gaps
+    def _steps_changed(start_dt: datetime, end_dt: datetime) -> bool:
+        first = None
+        last = None
+        for s in step_readings:
+            try:
+                st = datetime.fromisoformat(s["ts"].replace("Z", "+00:00"))
+                if start_dt <= st <= end_dt:
+                    if first is None:
+                        first = s["steps"]
+                    last = s["steps"]
+            except (ValueError, TypeError):
+                pass
+        if first is not None and last is not None:
+            return (last - first) > 20
+        return False
+
+    sleep_total = 0.0
+    nap_total = 0.0
+    segments: list[dict] = []
+
+    i = 0
+    while i < len(sorted_events):
+        e = sorted_events[i]
+        if e["type"] != "idle_start":
+            i += 1
+            continue
+
+        start_ts = e["ts"]
+        end_ts = None
+        for j in range(i + 1, len(sorted_events)):
+            if sorted_events[j]["type"] == "active_start":
+                end_ts = sorted_events[j]["ts"]
+                i = j
+                break
+        else:
+            i += 1
+            continue
+
+        try:
+            start_dt = datetime.fromisoformat(start_ts.replace("Z", "+00:00"))
+            end_dt = datetime.fromisoformat(end_ts.replace("Z", "+00:00"))
+            gap_minutes = (end_dt - start_dt).total_seconds() / 60
+        except (ValueError, TypeError):
+            i += 1
+            continue
+
+        if gap_minutes < 10:
+            i += 1
+            continue  # quick glance, not real rest
+
+        # Supporting evidence
+        avg_light = _avg_light_between(start_dt, end_dt)
+        moved = _steps_changed(start_dt, end_dt)
+
+        # Confidence
+        if avg_light is not None and avg_light < 5 and not moved:
+            confidence = "high"
+        elif avg_light is not None and avg_light < 10:
+            confidence = "medium"
+        else:
+            confidence = "low"
+
+        start_label = start_dt.astimezone(LOCAL_TZ).strftime("%H:%M")
+        end_label = end_dt.astimezone(LOCAL_TZ).strftime("%H:%M")
+
+        if gap_minutes >= 120:
+            sleep_total += gap_minutes / 60
+            segments.append({
+                "type": "sleep",
+                "start": start_label,
+                "end": end_label,
+                "duration_minutes": int(gap_minutes),
+                "confidence": confidence,
+                "avg_light_lux": round(avg_light, 1) if avg_light else None,
+                "moved": moved,
+            })
+        else:
+            nap_total += gap_minutes / 60
+            segments.append({
+                "type": "nap",
+                "start": start_label,
+                "end": end_label,
+                "duration_minutes": int(gap_minutes),
+                "confidence": confidence,
+                "avg_light_lux": round(avg_light, 1) if avg_light else None,
+                "moved": moved,
+            })
+
+        i += 1
+
+    return round(sleep_total, 1), round(nap_total, 1), segments
