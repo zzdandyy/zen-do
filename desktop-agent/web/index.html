@@ -6,6 +6,7 @@
 <title>Zendo</title>
 <link rel="stylesheet" href="assets/style.css">
 <link rel="icon" type="image/png" href="assets/favicon.png">
+<script src="https://unpkg.com/lucide@latest"></script>
 </head>
 <body>
 
@@ -29,7 +30,7 @@
     <!-- Left: AI Daily Summary -->
     <section class="col col-left" id="colLeft">
       <div class="col-head">
-        <span class="col-head-icon">✨</span>
+        <i data-lucide="sparkles" class="col-head-icon"></i>
         <h2>每日总结</h2>
       </div>
       <div class="col-scroll" id="summaryContent">
@@ -43,7 +44,7 @@
     <!-- Center: Activity Timeline -->
     <section class="col col-center" id="colCenter">
       <div class="col-head">
-        <span class="col-head-icon">🕐</span>
+        <i data-lucide="clock" class="col-head-icon"></i>
         <h2>活动</h2>
         <div class="toggle-group">
           <button id="btnSnapshot" class="toggle-btn">快照</button>
@@ -59,7 +60,7 @@
     <!-- Right: Overview + Insights -->
     <section class="col col-right" id="colRight">
       <div class="col-head">
-        <span class="col-head-icon">📊</span>
+        <i data-lucide="layout-dashboard" class="col-head-icon"></i>
         <h2>概览</h2>
       </div>
       <div class="col-scroll">
@@ -71,7 +72,7 @@
         <div class="card-detail" id="cardDetail" style="display:none"></div>
         <!-- Insights -->
         <div class="section-divider"></div>
-        <div class="section-label">💡 洞察</div>
+        <div class="section-label"><i data-lucide="lightbulb" style="width:13px;height:13px;vertical-align:-2px;margin-right:4px"></i>洞察</div>
         <div id="insightsList"></div>
       </div>
     </section>

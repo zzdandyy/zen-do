@@ -385,22 +385,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        // Semantic icon IDs (matching Lucide naming for consistency with desktop)
         val ICONS = mapOf(
-            "android.device.battery" to "🔋", "android.device.screen_on" to "📱", "android.device.screen_off" to "🌙",
-            "android.device.unlock" to "🔓", "android.device.boot" to "⚡", "android.device.power_connected" to "🔌",
-            "android.device.brightness" to "☀️", "android.device.dnd_changed" to "🔕", "android.network.wifi_connected" to "📶",
-            "android.network.wifi_disconnected" to "📶", "android.sensor.steps" to "👟", "android.sensor.activity" to "🏃",
-            "android.sensor.ambient" to "🌡️", "android.location.position" to "📍", "android.bluetooth.scan" to "📡",
-            "android.usage.foreground" to "📲", "android.notification.posted" to "💬", "android.telephony.call" to "📞",
-            "android.telephony.sms" to "💬", "android.media.playback" to "🎵", "android.media.screenshot" to "📸",
-            "android.media.camera_photo" to "📷", "android.clipboard.copy" to "📋", "mobile.voice" to "🎤",
-            "desktop.file.edit" to "📝", "desktop.app.foreground" to "💻", "desktop.git.commit" to "📌",
-            "desktop.shell.command" to "▸", "desktop.clipboard.copy" to "📋", "desktop.system.lock" to "🔒",
-            "desktop.system.unlock" to "🔓", "desktop.system.stats" to "📊", "desktop.browser.visit" to "🌐",
-            "desktop.browser.idle" to "💤", "desktop.media.playback" to "🎵",
-            "desktop.network.wifi_connected" to "📶", "desktop.network.wifi_disconnected" to "📶",
-            "desktop.bluetooth.devices" to "🎧", "desktop.usb.devices" to "🔌",
-            "ai.parsed" to "🧠", "ai.summary.daily" to "✨", "ai.summary.interval" to "✨",
+            "android.device.battery" to "battery_charging", "android.device.screen_on" to "sun",
+            "android.device.screen_off" to "moon", "android.device.unlock" to "lock_open",
+            "android.device.boot" to "power", "android.device.power_connected" to "plug",
+            "android.device.brightness" to "sun_dim", "android.device.dnd_changed" to "bell_off",
+            "android.network.wifi_connected" to "wifi", "android.network.wifi_disconnected" to "wifi_off",
+            "android.network.bluetooth_connected" to "bluetooth",
+            "android.sensor.steps" to "footprints", "android.sensor.activity" to "activity",
+            "android.sensor.ambient" to "thermometer", "android.location.position" to "map_pin",
+            "android.bluetooth.scan" to "radio", "android.usage.foreground" to "app_window",
+            "android.notification.posted" to "message_circle", "android.telephony.call" to "phone",
+            "android.telephony.sms" to "message_square", "android.media.playback" to "music",
+            "android.media.screenshot" to "camera", "android.media.camera_photo" to "image",
+            "android.clipboard.copy" to "clipboard", "mobile.voice" to "mic",
+            "desktop.file.edit" to "file_edit", "desktop.app.foreground" to "monitor",
+            "desktop.git.commit" to "git_commit", "desktop.shell.command" to "terminal",
+            "desktop.clipboard.copy" to "clipboard", "desktop.system.lock" to "lock",
+            "desktop.system.unlock" to "lock_open", "desktop.system.stats" to "cpu",
+            "desktop.browser.visit" to "globe", "desktop.browser.idle" to "coffee",
+            "desktop.media.playback" to "music", "desktop.network.wifi_connected" to "wifi",
+            "desktop.network.wifi_disconnected" to "wifi_off", "desktop.bluetooth.devices" to "bluetooth",
+            "desktop.usb.devices" to "usb", "ai.parsed" to "sparkles",
+            "ai.summary.daily" to "sparkles", "ai.summary.interval" to "sparkles",
         )
     }
 }

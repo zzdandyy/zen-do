@@ -1,10 +1,15 @@
 package com.zendo.app.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -100,16 +105,18 @@ private fun ActivityBlockCard(block: TimelineBlock) {
     var expanded by remember { mutableStateOf(false) }
 
     Card(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = CardBg),
         border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(
+            modifier = Modifier.padding(14.dp).animateContentSize(tween(250, easing = FastOutSlowInEasing)),
+        ) {
             Text(
                 text = "${block.hour}:00",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                 color = TextMuted,
                 modifier = Modifier.padding(bottom = 4.dp),
             )
@@ -132,49 +139,34 @@ private fun ActivityBlockCard(block: TimelineBlock) {
                     }
                     if (expanded) {
                         HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
-                        block.rawEvents.forEach { evt ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(evt.icon, fontSize = 12.sp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = evt.title,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(evt.time, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                            }
-                        }
+                        block.rawEvents.forEach { evt -> RawEventRow(evt) }
                     }
                 }
             } else {
-                // No summary — raw events directly
-                block.rawEvents.forEach { evt ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(evt.icon, fontSize = 12.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = evt.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(evt.time, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                    }
-                }
+                block.rawEvents.forEach { evt -> RawEventRow(evt) }
             }
         }
+    }
+}
+
+@Composable
+private fun RawEventRow(evt: RawEventItem) {
+    val iconId = remember(evt.icon) { evt.icon }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(getIconById(iconId), null, modifier = Modifier.size(14.dp), tint = TextMuted)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = evt.title,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(evt.time, style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = TextMuted)
     }
 }

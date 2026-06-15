@@ -1,26 +1,38 @@
-// Zendo Web UI — Three-column Dashboard v2
+// Zendo Web UI — Three-column Dashboard v3
 (function () {
   'use strict';
 
+  // Lucide icon names by event type
   const ICONS = {
-    'android.device.battery':'🔋','android.device.screen_on':'📱','android.device.screen_off':'🌙',
-    'android.device.unlock':'🔓','android.device.boot':'⚡','android.device.power_connected':'🔌',
-    'android.device.brightness':'☀️','android.device.dnd_changed':'🔕','android.network.wifi_connected':'📶',
-    'android.network.wifi_disconnected':'📶','android.network.bluetooth_connected':'🎧',
-    'android.sensor.steps':'👟','android.sensor.activity':'🏃','android.sensor.ambient':'🌡️',
-    'android.location.position':'📍','android.bluetooth.scan':'📡','android.usage.foreground':'📲',
-    'android.notification.posted':'💬','android.telephony.call':'📞','android.telephony.sms':'💬',
-    'android.media.playback':'🎵','android.media.screenshot':'📸','android.media.camera_photo':'📷',
-    'android.clipboard.copy':'📋','mobile.voice':'🎤',
-    'desktop.file.edit':'📝','desktop.app.foreground':'💻','desktop.git.commit':'📌',
-    'desktop.shell.command':'▸','desktop.clipboard.copy':'📋','desktop.system.lock':'🔒',
-    'desktop.system.unlock':'🔓','desktop.system.stats':'📊','desktop.browser.visit':'🌐',
-    'desktop.browser.idle':'💤','desktop.media.playback':'🎵',
-    'desktop.network.wifi_connected':'📶','desktop.network.wifi_disconnected':'📶',
-    'desktop.bluetooth.devices':'🎧','desktop.usb.devices':'🔌',
-    'ai.parsed':'🧠','ai.summary.daily':'✨','ai.summary.interval':'✨',
-    'ai.summary.weekly':'📊','ai.summary.monthly':'📈','ai.insight':'💡',
+    'android.device.battery':'battery-charging','android.device.screen_on':'sun','android.device.screen_off':'moon',
+    'android.device.unlock':'lock-open','android.device.boot':'power','android.device.power_connected':'plug',
+    'android.device.brightness':'sun-dim','android.device.dnd_changed':'bell-off','android.network.wifi_connected':'wifi',
+    'android.network.wifi_disconnected':'wifi-off','android.network.bluetooth_connected':'bluetooth',
+    'android.sensor.steps':'footprints','android.sensor.activity':'activity','android.sensor.ambient':'thermometer',
+    'android.location.position':'map-pin','android.bluetooth.scan':'radio','android.usage.foreground':'app-window',
+    'android.notification.posted':'message-circle','android.telephony.call':'phone','android.telephony.sms':'message-square',
+    'android.media.playback':'music','android.media.screenshot':'camera','android.media.camera_photo':'image',
+    'android.clipboard.copy':'clipboard','mobile.voice':'mic',
+    'desktop.file.edit':'file-edit','desktop.app.foreground':'monitor','desktop.git.commit':'git-commit',
+    'desktop.shell.command':'terminal','desktop.clipboard.copy':'clipboard','desktop.system.lock':'lock',
+    'desktop.system.unlock':'lock-open','desktop.system.stats':'cpu','desktop.browser.visit':'globe',
+    'desktop.browser.idle':'coffee','desktop.media.playback':'music',
+    'desktop.network.wifi_connected':'wifi','desktop.network.wifi_disconnected':'wifi-off',
+    'desktop.bluetooth.devices':'bluetooth','desktop.usb.devices':'usb',
+    'ai.parsed':'sparkles','ai.summary.daily':'sparkles','ai.summary.interval':'sparkles',
+    'ai.summary.weekly':'bar-chart-2','ai.summary.monthly':'trending-up','ai.insight':'lightbulb',
   };
+
+  // Lucide icon names by overview card key
+  const CARD_ICONS = {
+    'steps':'footprints','coding_minutes':'code-2','total_spent':'shopping-cart',
+    'screen_minutes':'smartphone','notification_count':'bell','sleep_hours':'moon',
+  };
+
+  // Lucide icon element helper
+  function iconEl(name, cls) {
+    return '<i data-lucide="' + name + '" class="' + (cls || '') + '"></i>';
+  }
 
   const EVENT_LABELS = {
     'android.device.battery':'电量','android.device.screen_on':'亮屏','android.device.screen_off':'息屏',
@@ -207,6 +219,8 @@
     renderSummary();
     renderTimeline();
     renderStats();
+    // Refresh Lucide icons after DOM update
+    if (window.lucide) lucide.createIcons();
   }
 
   // ─── Left Column: Daily Summary ────────────────
@@ -222,8 +236,8 @@
       actions.style.display = 'none';
     } else {
       const today = new Date().toISOString().slice(0,10);
-      el.innerHTML = '<div class="empty-hint"><div class="empty-icon">✨</div>' +
-        (state.currentDate === today ? '今天的总结尚未生成<br>将在凌晨自动生成' : '暂无总结') +
+      el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') +
+        (state.currentDate === today ? '<br>今天的总结尚未生成<br>将在凌晨自动生成' : '<br>暂无总结') +
         '</div>';
       actions.style.display = 'block';
     }
@@ -265,7 +279,7 @@
     countEl.textContent = regular.length + ' 事件';
 
     if (!hours.length) {
-      el.innerHTML = '<div class="empty-hint"><div class="empty-icon">🌙</div>还没有记录</div>';
+      el.innerHTML = '<div class="empty-hint">' + iconEl('moon', 'empty-icon') + '还没有记录</div>';
       return;
     }
 
@@ -275,7 +289,7 @@
       : hours;
 
     if (state.snapshotOnly && !displayHours.length) {
-      el.innerHTML = '<div class="empty-hint"><div class="empty-icon">✨</div>暂无快照</div>';
+      el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') + '暂无快照</div>';
       return;
     }
 
@@ -331,12 +345,12 @@
       const e = item.e, raw = item.raw, time = utcToBeijingTime(e.timestamp);
       if (item.count > 1 && item.appKey) {
         return '<div class="raw-event">' +
-          '<span class="re-icon">💬</span>' +
+          iconEl('messages-square', 're-icon') +
           '<span class="re-title">' + item.count + ' 条通知 · ' + esc(raw.app_name || raw.package_name || '') + '</span>' +
           '<span class="re-time">' + time + '</span></div>';
       }
       return '<div class="raw-event" title="' + esc(JSON.stringify(raw)) + '">' +
-        '<span class="re-icon">' + (ICONS[e.event_type] || '•') + '</span>' +
+        iconEl(ICONS[e.event_type] || 'help-circle', 're-icon') +
         '<span class="re-title">' + esc(fmtTitle(e, raw)) + '</span>' +
         '<span class="re-time">' + time + '</span></div>';
     }).join('');
@@ -367,8 +381,9 @@
     if (ov?.cards?.length) {
       D('statsGrid').innerHTML = '<div class="stats-grid">' + ov.cards.map(c => {
         const trendClass = c.trend === 'up' ? 'up' : c.trend === 'down' ? 'down' : '';
+        const iconName = CARD_ICONS[c.key] || c.icon || 'help-circle';
         return '<div class="stat-card clickable" data-key="' + c.key + '" onclick="window._cardClick(this)">' +
-          '<div class="stat-icon">' + c.icon + '</div>' +
+          iconEl(iconName, 'stat-icon') +
           '<div class="stat-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>' +
           '<div class="stat-label">' + c.label +
           (c.compare ? ' <span class="stat-compare ' + trendClass + '">' + c.compare + '</span>' : '') +
@@ -385,16 +400,16 @@
     // Insights
     const ins = ov?.insights || state.overviewData?._insights || [];
     if (ins.length) {
-      const lvlI = { warning: '⚠️', praise: '🎉', info: 'ℹ️', anomaly: '🚨' };
+      const lvlI = { warning: 'alert-triangle', praise: 'trophy', info: 'info', anomaly: 'alert-circle' };
       D('insightsList').innerHTML = ins.map(i =>
         '<div class="insight-card ' + (i.level || 'info') + '">' +
-        '<div class="insight-header"><span class="insight-level-icon">' + (lvlI[i.level] || '💡') + '</span>' +
+        '<div class="insight-header">' + iconEl(lvlI[i.level] || 'lightbulb', 'insight-level-icon') +
         '<span class="insight-title">' + esc(i.title) + '</span></div>' +
         '<div class="insight-detail">' + esc(i.detail) + '</div>' +
         (i.suggestion ? '<div class="insight-suggestion">' + esc(i.suggestion) + '</div>' : '') +
         '</div>').join('');
     } else {
-      D('insightsList').innerHTML = '<div class="empty-hint" style="padding:10px;font-size:12px">暂无洞察</div>';
+      D('insightsList').innerHTML = '<div class="empty-hint" style="padding:10px;font-size:13px">暂无洞察</div>';
     }
   }
 
@@ -415,12 +430,14 @@
     }
     detail.dataset.activeKey = key;
     detail.style.display = 'block';
+    const iconName = CARD_ICONS[c.key] || c.icon || 'help-circle';
     detail.innerHTML =
-      '<div class="card-detail-header">' + c.icon + ' ' + c.label + ' 详情</div>' +
+      '<div class="card-detail-header">' + iconEl(iconName, '') + ' ' + c.label + ' 详情</div>' +
       '<div class="card-detail-body">' +
       '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>' +
       (c.compare ? '<div class="card-detail-compare ' + (c.trend || '') + '">对比昨天：' + c.compare + '</div>' : '') +
       '</div>';
+    if (window.lucide) lucide.createIcons();
   };
 
   // ─── Helpers ──────────────────────────────────

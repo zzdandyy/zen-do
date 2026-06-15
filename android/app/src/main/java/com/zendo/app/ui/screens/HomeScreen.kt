@@ -11,7 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,6 +45,31 @@ data class OverviewCard(
     val compare: String? = null,
     val trend: String? = null,
 )
+
+fun getIconById(id: String): ImageVector = when (id) {
+    "footprints" -> Icons.Rounded.DirectionsWalk; "activity" -> Icons.Rounded.DirectionsRun
+    "code-2", "terminal" -> Icons.Rounded.Code; "shopping-cart" -> Icons.Rounded.ShoppingCart
+    "smartphone" -> Icons.Rounded.PhoneAndroid; "bell" -> Icons.Rounded.Notifications
+    "moon" -> Icons.Rounded.Bedtime; "sun" -> Icons.Rounded.WbSunny
+    "battery_charging" -> Icons.Rounded.BatteryChargingFull; "power" -> Icons.Rounded.PowerSettingsNew
+    "lock_open" -> Icons.Rounded.LockOpen; "lock" -> Icons.Rounded.Lock
+    "wifi" -> Icons.Rounded.Wifi; "wifi_off" -> Icons.Rounded.WifiOff
+    "bluetooth" -> Icons.Rounded.Bluetooth; "plug" -> Icons.Rounded.Power
+    "map_pin" -> Icons.Rounded.LocationOn; "music" -> Icons.Rounded.MusicNote
+    "phone" -> Icons.Rounded.Call; "camera" -> Icons.Rounded.CameraAlt
+    "image" -> Icons.Rounded.Image; "clipboard" -> Icons.Rounded.ContentCopy
+    "mic" -> Icons.Rounded.Mic; "file_edit" -> Icons.Rounded.Edit
+    "monitor" -> Icons.Rounded.DesktopWindows; "git_commit" -> Icons.Rounded.Commit
+    "cpu" -> Icons.Rounded.Memory; "globe" -> Icons.Rounded.Language
+    "coffee" -> Icons.Rounded.Coffee; "message_circle" -> Icons.Rounded.Chat
+    "message_square" -> Icons.Rounded.Message; "app_window" -> Icons.Rounded.OpenInBrowser
+    "sparkles" -> Icons.Rounded.AutoAwesome; "lightbulb" -> Icons.Rounded.Lightbulb
+    "radio" -> Icons.Rounded.BluetoothSearching; "thermometer" -> Icons.Rounded.DeviceThermostat
+    "bell_off" -> Icons.Rounded.NotificationsOff; "sun_dim" -> Icons.Rounded.BrightnessMedium
+    "usb" -> Icons.Rounded.Usb; "bar_chart_2" -> Icons.Rounded.BarChart
+    "trending_up" -> Icons.Rounded.TrendingUp
+    else -> Icons.Rounded.HelpOutline
+}
 
 data class Insight(
     val type: String = "",
@@ -121,23 +146,26 @@ fun HomeScreen(
             }
 
             // Expanded detail
-            if (selected != null) {
-                Spacer(Modifier.height(8.dp))
-                Card(
-                    shape = RoundedCornerShape(10.dp),
-                    colors = CardDefaults.cardColors(containerColor = Elevated),
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("${selected.icon} ${selected.label} 详情", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "${selected.value}${selected.unit}",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                            color = TextPrimary,
-                        )
-                        if (selected.compare != null) {
-                            val trendColor = if (selected.trend == "up") Green else if (selected.trend == "down") Orange else TextSecondary
-                            Text("对比昨天：${selected.compare}", style = MaterialTheme.typography.bodySmall, color = trendColor)
+            AnimatedVisibility(
+                visible = selected != null,
+                enter = fadeIn(tween(200)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
+            ) {
+                if (selected != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Elevated)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(getIconById(selected.icon), null, modifier = Modifier.size(16.dp), tint = TextSecondary)
+                                Spacer(Modifier.width(6.dp))
+                                Text("${selected.label} 详情", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("${selected.value}${selected.unit}", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
+                            if (selected.compare != null) {
+                                val trendColor = if (selected.trend == "up") Green else if (selected.trend == "down") Orange else TextSecondary
+                                Text("对比昨天：${selected.compare}", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = trendColor)
+                            }
                         }
                     }
                 }
@@ -158,29 +186,27 @@ fun HomeScreen(
 
 @Composable
 private fun OverviewStatCard(card: OverviewCard, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val icon = remember(card.icon) { getIconById(card.icon) }
     Card(
-        modifier = modifier.clickable { onClick() },
-        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = if (selected) Elevated else CardBg),
         border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) Amber else BorderSubtle),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (selected) 2.dp else 0.dp),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(card.icon, fontSize = 18.sp)
-            Spacer(Modifier.height(4.dp))
+        Column(modifier = Modifier.padding(14.dp)) {
+            Icon(icon, null, modifier = Modifier.size(18.dp), tint = TextMuted)
+            Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(card.value, style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold, fontSize = 20.sp), color = TextPrimary)
+                Text(card.value, style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold, fontSize = 22.sp), color = TextPrimary)
                 if (card.unit.isNotBlank()) Text(card.unit, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = TextMuted, modifier = Modifier.padding(start = 2.dp, bottom = 2.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(card.label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Text(card.label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = TextMuted)
                 if (card.compare != null) {
                     Spacer(Modifier.width(4.dp))
-                    Text(
-                        card.compare,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (card.trend == "up") Green else if (card.trend == "down") Orange else TextMuted,
-                    )
+                    Text(card.compare, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
+                        color = if (card.trend == "up") Green else if (card.trend == "down") Orange else TextMuted)
                 }
             }
         }

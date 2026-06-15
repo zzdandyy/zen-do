@@ -400,12 +400,12 @@ async def get_overview(user_id: str, date: str | None = None):
         return card
 
     cards = [
-        _card("steps", "👟", "步数", stats.get("steps", 0) or 0, "步"),
-        _card("coding_minutes", "💻", "编码", _fmt_min(stats.get("coding_minutes", 0)), ""),
-        _card("total_spent", "💰", "消费", int(stats.get("total_spent", 0) or 0), "元"),
-        _card("screen_minutes", "📱", "屏幕", _fmt_min(stats.get("screen_minutes", 0)), ""),
-        _card("notification_count", "🔔", "通知", stats.get("notification_count", 0) or 0, "条"),
-        _card("sleep_hours", "🛌", "睡眠", round(stats.get("sleep_hours", 0) or 0, 1), "小时"),
+        _card("steps", "footprints", "步数", stats.get("steps", 0) or 0, "步"),
+        _card("coding_minutes", "code-2", "编码", _fmt_min(stats.get("coding_minutes", 0)), ""),
+        _card("total_spent", "shopping-cart", "消费", int(stats.get("total_spent", 0) or 0), "元"),
+        _card("screen_minutes", "smartphone", "屏幕", _fmt_min(stats.get("screen_minutes", 0)), ""),
+        _card("notification_count", "bell", "通知", stats.get("notification_count", 0) or 0, "条"),
+        _card("sleep_hours", "moon", "睡眠", round(stats.get("sleep_hours", 0) or 0, 1), "小时"),
     ]
 
     # AI overview text
