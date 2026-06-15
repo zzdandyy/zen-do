@@ -34,6 +34,7 @@ class HttpServer:
     def _setup_routes(self):
         self.app.router.add_post("/event", self._handle_event)
         self.app.router.add_get("/ping", self._handle_ping)
+        self.app.router.add_get("/api/config", self._handle_config)
         self.app.router.add_get("/", self._handle_index)
 
         # Static assets
@@ -56,16 +57,13 @@ class HttpServer:
                 url = url.rstrip("/") + "/zen-do/api"
         return url
 
+    async def _handle_config(self, request: web.Request) -> web.Response:
+        return web.json_response({"api_url": self._rest_api_url()})
+
     async def _handle_index(self, request: web.Request) -> web.Response:
         index = WEB_DIR / "index.html"
         if index.exists():
-            html = index.read_text()
-            api_url = self._rest_api_url()
-            html = html.replace(
-                '<script src="assets/app.js"></script>',
-                f'<script>window.ZENDO_API_URL = "{api_url}";</script>\n<script src="assets/app.js"></script>',
-            )
-            return web.Response(text=html, content_type="text/html; charset=utf-8")
+            return web.FileResponse(index)
         return web.Response(text="Zendo Agent — Web UI not found", status=404)
 
     async def _handle_ping(self, request: web.Request) -> web.Response:

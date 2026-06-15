@@ -35,7 +35,7 @@ const EVENT_LABELS = {
 // ─── State ──────────────────────────────────────
 
 const state = {
-  serverUrl: localStorage.getItem('zendo_server') || window.ZENDO_API_URL || 'http://localhost:8765',
+  serverUrl: localStorage.getItem('zendo_server') || 'http://localhost:8765',
   events: [],
   currentDate: new Date().toISOString().slice(0, 10),
   view: 'timeline',
@@ -46,12 +46,21 @@ const state = {
 
 // ─── Bootstrap ──────────────────────────────────
 
-function init() {
+async function init() {
   const params = new URLSearchParams(window.location.search);
   const server = params.get('server');
   if (server) {
     state.serverUrl = server;
     localStorage.setItem('zendo_server', server);
+  } else {
+    // Discover API URL from the agent
+    try {
+      const r = await fetch('/api/config');
+      if (r.ok) {
+        const cfg = await r.json();
+        if (cfg.api_url) state.serverUrl = cfg.api_url;
+      }
+    } catch {}
   }
 
   document.getElementById('btnPrev').addEventListener('click', () => changeDate(-1));
