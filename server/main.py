@@ -4,10 +4,12 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
+from ai.asr import transcribe_audio
 from ai.summarizer import generate_daily_summary
 from ai.voice_parser import parse_voice
 from config import Config
@@ -22,6 +24,8 @@ config = Config.load()
 hub = WsHub()
 store = EventStore(config.db_path)
 scheduler = Scheduler()
+
+AUDIO_DIR = Path(config.db_path).parent / "audio"
 
 
 async def _daily_summary_job():
@@ -58,6 +62,7 @@ async def _daily_summary_job():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     await store.init()
     scheduler.every_day(hour=22, minute=0, fn=_daily_summary_job, name="daily-summary")
     yield
@@ -89,7 +94,6 @@ async def trigger_summary(user_id: str, date: str):
     day_events = [e for e in all_events if e["timestamp"].startswith(date)]
 
     if not day_events:
-        # fallback: use all events for testing
         day_events = all_events[:200]
 
     try:
@@ -97,7 +101,6 @@ async def trigger_summary(user_id: str, date: str):
     except RuntimeError as e:
         return {"error": str(e), "hint": "Set ANTHROPIC_API_KEY or ai.api_key in config.yaml"}
 
-    # Store as event
     summary_msg = Message(
         msg_id=str(uuid.uuid4()),
         msg_type=MsgType.EVENT,
@@ -140,6 +143,36 @@ async def trigger_voice_parse(user_id: str, event_id: str):
     return {"event_id": event_id, "parsed": result}
 
 
+@app.post("/audio/{user_id}")
+async def upload_audio(user_id: str, file: UploadFile):
+    """Receive audio file from Android, return URL for use in mobile.voice event."""
+    if not file.filename:
+        return {"error": "no file"}, 400
+
+    ext = Path(file.filename).suffix or ".aac"
+    audio_id = str(uuid.uuid4())
+    filename = f"{audio_id}{ext}"
+    filepath = AUDIO_DIR / filename
+
+    content = await file.read()
+    filepath.write_bytes(content)
+
+    audio_url = f"/audio/{user_id}/{filename}"
+    logger.info(f"Audio saved: {filepath} ({len(content)} bytes)")
+
+    return {"audio_id": audio_id, "audio_url": audio_url, "size_bytes": len(content)}
+
+
+@app.get("/audio/{user_id}/{filename}")
+async def serve_audio(user_id: str, filename: str):
+    """Serve stored audio files."""
+    from fastapi.responses import FileResponse
+    filepath = AUDIO_DIR / filename
+    if not filepath.exists():
+        return {"error": "not found"}, 404
+    return FileResponse(filepath, media_type="audio/aac")
+
+
 # ─── WebSocket ───────────────────────────────────────────
 
 @app.websocket("/ws/{user_id}/{device_type}")
@@ -160,11 +193,23 @@ async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
                 ack = Message.create(MsgType.ACK, Sender.SERVER, {"ack_msg_id": msg.msg_id})
                 await websocket.send_text(ack.model_dump_json())
 
-                # Trigger voice parsing in background for voice events
-                if msg.payload.get("event_type") == "mobile.voice":
-                    transcript = msg.payload.get("raw", {}).get("transcript", "")
+                event_type = msg.payload.get("event_type", "")
+                event_raw = msg.payload.get("raw", {})
+
+                # Voice: audio uploaded, needs ASR + parse
+                if event_type == "mobile.voice":
+                    transcript = event_raw.get("transcript", "")
+                    audio_url = event_raw.get("audio_url", "")
                     if transcript:
-                        asyncio.create_task(_handle_voice(user_id, event_id, transcript))
+                        asyncio.create_task(_handle_user_input(user_id, event_id, transcript))
+                    elif audio_url:
+                        asyncio.create_task(_handle_audio_parse(user_id, event_id, audio_url))
+
+                # Text: already has text, parse directly
+                elif event_type == "mobile.text":
+                    text = event_raw.get("text", "")
+                    if text:
+                        asyncio.create_task(_handle_user_input(user_id, event_id, text))
 
             elif msg.msg_type == MsgType.COMMAND:
                 await store.insert(user_id, msg)
@@ -173,7 +218,7 @@ async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
                     MsgType.ACK, Sender.SERVER,
                     {"ack_msg_id": msg.msg_id, "relayed": relayed},
                 )
-                await websocket.send_text(ack.model_dump_json())
+                await websocket.send_text(ack.model_dump())
 
             elif msg.msg_type == MsgType.COMMAND_RESULT:
                 await store.insert(user_id, msg)
@@ -181,7 +226,7 @@ async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
 
             elif msg.msg_type == MsgType.HEARTBEAT:
                 ack = Message.create(MsgType.ACK, Sender.SERVER, {"ack_msg_id": msg.msg_id})
-                await websocket.send_text(ack.model_dump_json())
+                await websocket.send_text(ack.model_dump())
 
     except WebSocketDisconnect:
         await hub.disconnect(user_id, device_type)
@@ -189,17 +234,32 @@ async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
 
 # ─── AI pipeline helpers ─────────────────────────────────
 
-async def _handle_voice(user_id: str, event_id: str, transcript: str):
-    """Background task: parse voice → store results → execute commands."""
+async def _handle_user_input(user_id: str, event_id: str, text: str):
+    """Parse user input (voice transcript or typed text) and store results."""
     try:
-        result = await parse_voice(transcript)
-        await _store_parsed_results(user_id, event_id, result, transcript)
+        result = await parse_voice(text)
+        await _store_parsed_results(user_id, event_id, result, text)
     except Exception as e:
-        logger.error(f"Voice parsing failed for {event_id}: {e}")
+        logger.error(f"Parse failed for {event_id}: {e}")
+
+
+async def _handle_audio_parse(user_id: str, event_id: str, audio_url: str):
+    """Run ASR on uploaded audio, then parse the transcript."""
+    audio_path = AUDIO_DIR / Path(audio_url).name
+    if not audio_path.exists():
+        logger.error(f"Audio file not found: {audio_path}")
+        return
+
+    try:
+        transcript = await transcribe_audio(str(audio_path))
+        logger.info(f"ASR complete: {len(transcript)} chars")
+        await _handle_user_input(user_id, event_id, transcript)
+    except Exception as e:
+        logger.error(f"Audio parse failed for {event_id}: {e}")
 
 
 async def _store_parsed_results(user_id: str, voice_event_id: str, result: dict, transcript: str):
-    """Store AI parsed results as ai.parsed events and execute commands."""
+    """Store AI parsed results as ai.parsed events and relay commands to desktop."""
 
     for todo in result.get("todos", []):
         await _emit_parsed(user_id, voice_event_id, "todo", {
