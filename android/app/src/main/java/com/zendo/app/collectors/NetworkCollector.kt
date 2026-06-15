@@ -15,20 +15,45 @@ class NetworkCollector(
 ) : EventCollector {
     override val name = "Network"
 
+    private var lastWifiState: Int = -1
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             val event = when (intent.action) {
                 WifiManager.WIFI_STATE_CHANGED_ACTION -> {
                     val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, -1)
+                    // Skip intermediate states (ENABLING=2, DISABLING=0, UNKNOWN=4)
+                    // and suppress duplicate same-state broadcasts
                     when (state) {
-                        WifiManager.WIFI_STATE_ENABLED -> Event.create(
-                            eventType = "android.network.wifi_connected",
-                            rawData = JSONObject().put("ssid", "").put("bssid", "").toString()
-                        )
-                        WifiManager.WIFI_STATE_DISABLED -> Event.create(
-                            eventType = "android.network.wifi_disconnected",
-                            rawData = "{}"
-                        )
+                        WifiManager.WIFI_STATE_ENABLED -> {
+                            if (state == lastWifiState) null
+                            else {
+                                lastWifiState = state
+                                val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                                val info = wifi?.connectionInfo
+                                val ssid = info?.ssid?.removeSurrounding("\"") ?: ""
+                                val bssid = info?.bssid ?: ""
+                                Event.create(
+                                    eventType = "android.network.wifi_connected",
+                                    rawData = JSONObject().apply {
+                                        put("ssid", ssid)
+                                        put("bssid", bssid)
+                                    }.toString()
+                                )
+                            }
+                        }
+                        WifiManager.WIFI_STATE_DISABLED -> {
+                            if (state == lastWifiState) null
+                            else {
+                                lastWifiState = state
+                                Event.create(
+                                    eventType = "android.network.wifi_disconnected",
+                                    rawData = JSONObject().apply {
+                                        put("ssid", "")
+                                    }.toString()
+                                )
+                            }
+                        }
                         else -> null
                     }
                 }

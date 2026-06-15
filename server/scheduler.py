@@ -12,10 +12,23 @@ class Scheduler:
         self._tasks: list[asyncio.Task] = []
         self._running = False
 
-    def every_day(self, hour: int, minute: int, fn, name: str = ""):
-        """Run fn() every day at the given hour:minute (local time)."""
+    def every_day(
+        self,
+        hour: int,
+        minute: int,
+        fn,
+        name: str = "",
+        days_of_week: list[int] | None = None,
+        days_of_month: list[int] | None = None,
+    ):
+        """Run fn() every day at the given hour:minute (local time).
+
+        Args:
+            days_of_week: If set, only run on these weekdays (0=Monday...6=Sunday).
+            days_of_month: If set, only run on these days of month (1-31).
+        """
         self._tasks.append(asyncio.create_task(
-            self._daily_loop(hour, minute, fn, name)
+            self._daily_loop(hour, minute, fn, name, days_of_week, days_of_month)
         ))
 
     def every_hour(self, fn, name: str = ""):
@@ -30,7 +43,9 @@ class Scheduler:
             self._interval_loop(minutes, fn, name)
         ))
 
-    async def _daily_loop(self, hour: int, minute: int, fn, name: str):
+    async def _daily_loop(self, hour: int, minute: int, fn, name: str,
+                          days_of_week: list[int] | None = None,
+                          days_of_month: list[int] | None = None):
         label = name or fn.__name__
         while True:
             now = datetime.now()
@@ -40,6 +55,14 @@ class Scheduler:
             wait = (target - now).total_seconds()
             logger.info(f"[scheduler] {label} next run in {wait / 3600:.1f}h (at {target.strftime('%H:%M')})")
             await asyncio.sleep(wait)
+            # Check day-of-week and day-of-month gates
+            run_now = datetime.now()
+            if days_of_week is not None and run_now.weekday() not in days_of_week:
+                logger.info(f"[scheduler] {label} skipped (weekday {run_now.weekday()} not in {days_of_week})")
+                continue
+            if days_of_month is not None and run_now.day not in days_of_month:
+                logger.info(f"[scheduler] {label} skipped (day {run_now.day} not in {days_of_month})")
+                continue
             try:
                 logger.info(f"[scheduler] Running {label}")
                 await fn()

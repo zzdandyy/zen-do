@@ -1,22 +1,10 @@
 import json
 import logging
-from datetime import datetime, timezone, timedelta
 
 from .client import call_llm, DEFAULT_MODEL
+from .utils import local_time as _local_time, parse_raw
 
 logger = logging.getLogger(__name__)
-
-LOCAL_TZ = timezone(timedelta(hours=8))  # Asia/Shanghai
-
-
-def _local_time(ts_str: str) -> str:
-    """Convert UTC timestamp string to HH:MM in local timezone."""
-    try:
-        dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-        local = dt.astimezone(LOCAL_TZ)
-        return local.strftime("%H:%M")
-    except (ValueError, TypeError):
-        return ""
 
 SYSTEM_PROMPT = """你是一个个人数据分析师，叫 Zendo。用户是一个需要通勤上班的程序员。
 你会收到用户一天中手机和电脑自动采集的全部行为事件数据。
@@ -176,9 +164,7 @@ def _format_events_for_prompt(events: list[dict]) -> str:
         event_type = e.get("event_type", "unknown")
         ts = _local_time(e.get("timestamp", ""))
         t = f"{ts} " if ts else ""
-        raw = e.get("raw_data", "{}")
-        if isinstance(raw, str):
-            raw = json.loads(raw)
+        raw = parse_raw(e)
         add = lambda s: lines.append(f"{t}{s}")
 
         # ── Android Device State (8) ──

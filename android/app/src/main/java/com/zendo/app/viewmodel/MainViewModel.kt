@@ -305,8 +305,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             byHour.getOrPut(h) { mutableListOf() }.add(e)
         }
 
-        return byHour.map { (hour, hourEvents) ->
-            val summary = if (_snapshotOnly.value) intervals[hour] else intervals[hour]
+        // Also create blocks for hours that have interval summaries but no regular events
+        for (h in intervals.keys) {
+            byHour.getOrPut(h) { mutableListOf() }
+        }
+
+        // Sort by hour
+        val sortedHours = byHour.keys.sorted()
+        return sortedHours.map { hour ->
+            val hourEvents = byHour[hour] ?: mutableListOf()
             TimelineBlock(
                 hour = hour,
                 summary = intervals[hour],

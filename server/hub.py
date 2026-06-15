@@ -8,7 +8,8 @@ from fastapi import WebSocket
 class DevicePair:
     mobile: Optional[WebSocket] = None
     desktop: Optional[WebSocket] = None
-    pending: list[dict] = field(default_factory=list)
+    pending_mobile: list[dict] = field(default_factory=list)
+    pending_desktop: list[dict] = field(default_factory=list)
 
 
 class WsHub:
@@ -26,15 +27,12 @@ class WsHub:
 
         if device_type == "mobile":
             pair.mobile = ws
+            while pair.pending_mobile:
+                await ws.send_json(pair.pending_mobile.pop(0))
         elif device_type == "desktop":
             pair.desktop = ws
-
-        # flush pending messages to the newly connected device
-        while pair.pending:
-            msg = pair.pending.pop(0)
-            target = pair.mobile if device_type == "mobile" else pair.desktop
-            if target:
-                await target.send_json(msg)
+            while pair.pending_desktop:
+                await ws.send_json(pair.pending_desktop.pop(0))
 
     async def disconnect(self, user_id: str, device_type: str) -> None:
         pair = self.connections.get(user_id)
@@ -53,7 +51,7 @@ class WsHub:
             await pair.desktop.send_json(message)
             return True
         else:
-            pair.pending.append(message)
+            pair.pending_desktop.append(message)
             return False
 
     async def relay_to_mobile(self, user_id: str, message: dict) -> bool:
@@ -64,7 +62,7 @@ class WsHub:
             await pair.mobile.send_json(message)
             return True
         else:
-            pair.pending.append(message)
+            pair.pending_mobile.append(message)
             return False
 
     def is_connected(self, user_id: str, device_type: str) -> bool:

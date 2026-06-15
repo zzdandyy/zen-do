@@ -99,6 +99,68 @@ class EventStore:
             )
         return [dict(r) for r in rows]
 
+    async def query_range_all(
+        self, user_id: str, start: str, end: str | None = None
+    ) -> list[dict]:
+        """Return ALL events in a range using chunked queries. No limit truncation."""
+        results: list[dict] = []
+        cursor = None  # use timestamp DESC, so cursor is the oldest fetched so far
+        chunk_size = 2000
+
+        while True:
+            if cursor:
+                if end:
+                    rows = await self.db.execute_fetchall(
+                        "SELECT * FROM events WHERE user_id = ? AND timestamp >= ? "
+                        "AND timestamp < ? AND timestamp < ? "
+                        "ORDER BY timestamp DESC LIMIT ?",
+                        (user_id, start, end, cursor, chunk_size),
+                    )
+                else:
+                    rows = await self.db.execute_fetchall(
+                        "SELECT * FROM events WHERE user_id = ? AND timestamp >= ? "
+                        "AND timestamp < ? "
+                        "ORDER BY timestamp DESC LIMIT ?",
+                        (user_id, start, cursor, chunk_size),
+                    )
+            else:
+                if end:
+                    rows = await self.db.execute_fetchall(
+                        "SELECT * FROM events WHERE user_id = ? AND timestamp >= ? "
+                        "AND timestamp < ? "
+                        "ORDER BY timestamp DESC LIMIT ?",
+                        (user_id, start, end, chunk_size),
+                    )
+                else:
+                    rows = await self.db.execute_fetchall(
+                        "SELECT * FROM events WHERE user_id = ? AND timestamp >= ? "
+                        "ORDER BY timestamp DESC LIMIT ?",
+                        (user_id, start, chunk_size),
+                    )
+
+            if not rows:
+                break
+
+            results.extend(dict(r) for r in rows)
+            if len(rows) < chunk_size:
+                break
+
+            # Cursor = timestamp of the oldest row in this chunk
+            cursor = rows[-1]["timestamp"]
+
+        return results
+
+    async def query_latest_by_type(
+        self, user_id: str, event_type: str, limit: int = 7
+    ) -> list[dict]:
+        """Query latest events of a specific type using the index."""
+        rows = await self.db.execute_fetchall(
+            "SELECT * FROM events WHERE user_id = ? AND event_type = ? "
+            "ORDER BY timestamp DESC LIMIT ?",
+            (user_id, event_type, limit),
+        )
+        return [dict(r) for r in rows]
+
     async def close(self) -> None:
         if self.db:
             await self.db.close()

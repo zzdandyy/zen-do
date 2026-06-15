@@ -14,6 +14,9 @@ class DeviceStateCollector(
 ) : EventCollector {
     override val name = "DeviceState"
 
+    private var lastBatteryLevel: Float = -1f
+    private var lastCharging: Boolean = false
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             val event = when (intent.action) {
@@ -42,22 +45,32 @@ class DeviceStateCollector(
                     val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
                     val pct = if (scale > 0) level.toFloat() / scale else -1f
                     val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)
-                    val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) / 10f
-                    Event.create(
-                        eventType = "android.device.battery",
-                        rawData = JSONObject().apply {
-                            put("level", pct)
-                            put("charging", plugged != 0)
-                            put("charger_type", when (plugged) {
-                                BatteryManager.BATTERY_PLUGGED_AC -> "ac"
-                                BatteryManager.BATTERY_PLUGGED_USB -> "usb"
-                                BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
-                                else -> "none"
-                            })
-                            put("temperature_celsius", temp)
-                            put("health", "good")
-                        }.toString()
-                    )
+                    val charging = plugged != 0
+
+                    // Only emit on actual level or charging state change
+                    if (pct == lastBatteryLevel && charging == lastCharging) {
+                        null
+                    } else {
+                        lastBatteryLevel = pct
+                        lastCharging = charging
+
+                        val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) / 10f
+                        Event.create(
+                            eventType = "android.device.battery",
+                            rawData = JSONObject().apply {
+                                put("level", pct)
+                                put("charging", charging)
+                                put("charger_type", when (plugged) {
+                                    BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+                                    BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+                                    BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
+                                    else -> "none"
+                                })
+                                put("temperature_celsius", temp)
+                                put("health", "good")
+                            }.toString()
+                        )
+                    }
                 }
                 Intent.ACTION_POWER_CONNECTED -> Event.create(
                     eventType = "android.device.power_connected",

@@ -10,21 +10,16 @@ from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
-from ai.client import call_llm, FAST_MODEL
-from ai.insights import generate_insights
-from ai.summarizer import (
-    generate_daily_summary,
-    generate_interval_summary,
-    generate_weekly_summary,
-    generate_monthly_summary,
-)
+from ai.utils import LOCAL_TZ, local_now, today_str, utc_range_for_local_date
 from ai.voice_parser import parse_voice
 from config import Config
 from hub import WsHub
 from models import Message, MsgType, Sender
+from pipeline import generate_summary
 from scheduler import Scheduler
 from stats import compute_stats
 from store import EventStore
+from summary_store import SummaryCache
 
 logger = logging.getLogger(__name__)
 
@@ -32,290 +27,58 @@ config = Config.load()
 hub = WsHub()
 store = EventStore(config.db_path)
 scheduler = Scheduler()
+summary_cache = SummaryCache(store)
 
 AUDIO_DIR = Path(config.db_path).parent / "audio"
 
 
-async def _daily_summary_job():
-    """Auto-generate daily summary at midnight for the day that just ended."""
-    now = datetime.now()
-    if now.hour == 0 and now.minute < 5:
-        yesterday = now - timedelta(days=1)
-        today = yesterday.strftime("%Y-%m-%d")
+# ── Scheduled Jobs (thin wrappers over pipeline) ────────────
+
+async def _daily_job():
+    """Daily summary at midnight for the day that just ended."""
+    today = today_str()
+    if datetime.now().hour < 5:
+        yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        result = await generate_summary(store, config.user_id, "daily", yesterday, summary_cache)
     else:
-        today = now.strftime("%Y-%m-%d")
-
-    all_events = await store.query(config.user_id, limit=2000)
-    day_events = [e for e in all_events if (e["timestamp"] or "").startswith(today)]
-
-    if len(day_events) < 3:
-        logger.info(f"Daily summary skipped: only {len(day_events)} events today")
-        return
-
-    try:
-        summary = await generate_daily_summary(day_events)
-    except Exception as e:
-        logger.error(f"Daily summary failed: {e}")
-        return
-
-    # Also generate overview (short stats-based summary)
-    overview_text = None
-    try:
-        day_start = f"{today}T00:00:00+08:00"
-        day_end = f"{today}T23:59:59+08:00"
-        day_evts = await store.query_range(config.user_id, start=day_start, end=day_end, limit=2000)
-        today_stats = compute_stats(day_evts)
-        yest_date_str = (datetime.fromisoformat(today) - timedelta(days=1)).strftime("%Y-%m-%d")
-        yest_start = f"{yest_date_str}T00:00:00+08:00"
-        yest_end = f"{yest_date_str}T23:59:59+08:00"
-        yest_evts = await store.query_range(config.user_id, start=yest_start, end=yest_end, limit=2000)
-        yest_stats = compute_stats(yest_evts)
-
-        lines = [f"{k}: {v}" for k, v in [
-            ("步数", f"{today_stats.get('steps', 0)} 步"), ("编码", f"{today_stats.get('coding_minutes', 0):.0f} 分钟"),
-            ("消费", f"¥{today_stats.get('total_spent', 0):.0f}"), ("屏幕时间", f"{today_stats.get('screen_minutes', 0):.0f} 分钟"),
-            ("通知", f"{today_stats.get('notification_count', 0)} 条"), ("睡眠", f"{today_stats.get('sleep_hours', 0):.1f} 小时"),
-        ]]
-        ylines = [f"{k}: {v}" for k, v in [
-            ("步数", f"{yest_stats.get('steps', 0)} 步"), ("编码", f"{yest_stats.get('coding_minutes', 0):.0f} 分钟"),
-            ("消费", f"¥{yest_stats.get('total_spent', 0):.0f}"), ("屏幕时间", f"{yest_stats.get('screen_minutes', 0):.0f} 分钟"),
-            ("通知", f"{yest_stats.get('notification_count', 0)} 条"), ("睡眠", f"{yest_stats.get('sleep_hours', 0):.1f} 小时"),
-        ]]
-        prompt = f"用2-3句温暖中文总结今天({today}) vs 昨天({yest_date_str})的概况。\n今天:\n" + "\n".join(lines) + "\n\n昨天:\n" + "\n".join(ylines)
-        overview_text = await call_llm(prompt, model=FAST_MODEL, max_tokens=200)
-    except Exception as e:
-        logger.warning(f"Overview generation failed: {e}")
-
-    summary_msg = Message(
-        msg_id=str(uuid.uuid4()),
-        msg_type=MsgType.EVENT,
-        sender=Sender.SERVER,
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        payload={
-            "event_id": str(uuid.uuid4()),
-            "event_type": "ai.summary.daily",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "raw": {"date": today, "summary": summary, "overview": overview_text, "event_count": len(day_events),
-                     "stats": {k: today_stats[k] for k in ["steps","coding_minutes","total_spent","screen_minutes","notification_count","sleep_hours"]},
-                     "yest_stats": {k: yest_stats[k] for k in ["steps","coding_minutes","total_spent","screen_minutes","notification_count","sleep_hours"]}},
-        },
-    )
-    await store.insert(config.user_id, summary_msg)
-    _overview_cache.pop(today, None)
-    logger.info(f"Daily summary generated ({len(day_events)} events, {len(summary)} chars)")
-
-    # Generate insights after daily summary
-    try:
-        day_start = f"{today}T00:00:00+08:00"
-        day_end = f"{today}T23:59:59+08:00"
-        day_evts = await store.query_range(config.user_id, start=day_start, end=day_end, limit=2000)
-        today_stats = compute_stats(day_evts)
-
-        yest_date = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-        yest_start = f"{yest_date}T00:00:00+08:00"
-        yest_end = f"{yest_date}T23:59:59+08:00"
-        yest_evts = await store.query_range(config.user_id, start=yest_start, end=yest_end, limit=2000)
-        yest_stats = compute_stats(yest_evts)
-
-        insights = await generate_insights(today_stats, yest_stats)
-        if insights:
-            _insights_cache[today] = insights
-            insight_msg = Message(
-                msg_id=str(uuid.uuid4()),
-                msg_type=MsgType.EVENT,
-                sender=Sender.SERVER,
-                timestamp=datetime.now(timezone.utc).isoformat(),
-                payload={
-                    "event_id": str(uuid.uuid4()),
-                    "event_type": "ai.insight",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "raw": {"date": today, "insights": insights},
-                },
-            )
-            await store.insert(config.user_id, insight_msg)
-            logger.info(f"Daily insights generated ({len(insights)} items)")
-    except Exception as e:
-        logger.error(f"Daily insights failed: {e}")
+        result = await generate_summary(store, config.user_id, "daily", today, summary_cache)
+    if result:
+        summary_cache.invalidate("daily", result["date"])
 
 
-async def _weekly_summary_job():
-    """Auto-generate weekly summary every Monday at 00:05."""
+async def _weekly_job():
+    """Weekly summary in the early hours of Monday."""
     zone = timezone(timedelta(hours=8))
     now = datetime.now(zone)
     monday = now - timedelta(days=now.weekday())
     week_label = f"{monday.strftime('%m/%d')}-{(monday + timedelta(days=6)).strftime('%m/%d')}"
-
-    # Collect daily summaries from this week
-    summaries = []
-    for i in range(7):
-        day = (monday + timedelta(days=i)).strftime("%Y-%m-%d")
-        day_start = f"{day}T00:00:00+08:00"
-        day_end = f"{day}T23:59:59+08:00"
-        day_evts = await store.query_range(config.user_id, start=day_start, end=day_end, limit=100)
-        # Find daily summary event for this day
-        for e in day_evts:
-            if e.get("event_type") == "ai.summary.daily":
-                raw = json.loads(e.get("raw_data", "{}")) if isinstance(e.get("raw_data"), str) else e.get("raw_data", {})
-                summaries.append(raw.get("summary", ""))
-                break
-
-    if len(summaries) < 2:
-        logger.info(f"Weekly summary skipped: only {len(summaries)} days with summaries")
-        return
-
-    try:
-        summary = await generate_weekly_summary(summaries, week_label)
-    except Exception as e:
-        logger.error(f"Weekly summary failed: {e}")
-        return
-
-    week_msg = Message(
-        msg_id=str(uuid.uuid4()),
-        msg_type=MsgType.EVENT,
-        sender=Sender.SERVER,
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        payload={
-            "event_id": str(uuid.uuid4()),
-            "event_type": "ai.summary.weekly",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "raw": {"week": week_label, "summary": summary, "days_covered": len(summaries)},
-        },
-    )
-    await store.insert(config.user_id, week_msg)
-    logger.info(f"Weekly summary generated ({len(summaries)} days, {len(summary)} chars)")
+    await generate_summary(store, config.user_id, "weekly", week_label, summary_cache)
 
 
-async def _monthly_summary_job():
-    """Auto-generate monthly summary on the 1st of each month at 00:10."""
-    zone = timezone(timedelta(hours=8))
-    now = datetime.now(zone)
-    first_day = now.replace(day=1)
-    month_label = now.strftime("%Y年%m月")
-
-    # Collect weekly summaries from this month
-    summaries = []
-    month_start = first_day.strftime("%Y-%m-%dT00:00:00+08:00")
-    all_evts = await store.query_range(config.user_id, start=month_start, limit=500)
-    for e in all_evts:
-        if e.get("event_type") == "ai.summary.weekly":
-            raw = json.loads(e.get("raw_data", "{}")) if isinstance(e.get("raw_data"), str) else e.get("raw_data", {})
-            summaries.append(raw.get("summary", ""))
-
-    if len(summaries) < 1:
-        logger.info("Monthly summary skipped: no weekly summaries")
-        return
-
-    try:
-        summary = await generate_monthly_summary(summaries, month_label)
-    except Exception as e:
-        logger.error(f"Monthly summary failed: {e}")
-        return
-
-    month_msg = Message(
-        msg_id=str(uuid.uuid4()),
-        msg_type=MsgType.EVENT,
-        sender=Sender.SERVER,
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        payload={
-            "event_id": str(uuid.uuid4()),
-            "event_type": "ai.summary.monthly",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "raw": {"month": month_label, "summary": summary, "weeks_covered": len(summaries)},
-        },
-    )
-    await store.insert(config.user_id, month_msg)
-    logger.info(f"Monthly summary generated ({len(summaries)} weeks, {len(summary)} chars)")
+async def _monthly_job():
+    """Monthly summary in the early hours of the 1st."""
+    month_label = datetime.now(LOCAL_TZ).strftime("%Y年%m月")
+    await generate_summary(store, config.user_id, "monthly", month_label, summary_cache)
 
 
-async def _interval_summary_job():
-    """Auto-generate a brief summary of the last hour of events."""
-    now = datetime.now(timezone.utc)
-    window_start = (now - timedelta(hours=1)).isoformat()
-
-    window_events = await store.query_range(
-        config.user_id, start=window_start, end=now.isoformat(), limit=500
-    )
-
-    if len(window_events) < 2:
-        logger.info(f"Interval summary skipped: only {len(window_events)} events in window")
-        return
-
-    try:
-        summary = await generate_interval_summary(window_events)
-    except Exception as e:
-        logger.error(f"Interval summary failed: {e}")
-        return
-
-    summary_msg = Message(
-        msg_id=str(uuid.uuid4()),
-        msg_type=MsgType.EVENT,
-        sender=Sender.SERVER,
-        timestamp=now.isoformat(),
-        payload={
-            "event_id": str(uuid.uuid4()),
-            "event_type": "ai.summary.interval",
-            "timestamp": now.isoformat(),
-            "raw": {
-                "window_start": window_start,
-                "window_end": now.isoformat(),
-                "summary": summary,
-                "event_count": len(window_events),
-            },
-        },
-    )
-    await store.insert(config.user_id, summary_msg)
-    logger.info(f"Interval summary stored ({len(window_events)} events, {len(summary)} chars)")
-
-    # Refresh today's overview
-    try:
-        await _update_today_overview()
-    except Exception as e:
-        logger.warning(f"Overview refresh failed: {e}")
+async def _interval_job():
+    """Interval summary every 60 minutes."""
+    today = today_str()
+    await generate_summary(store, config.user_id, "interval", today, summary_cache)
 
 
-async def _update_today_overview():
-    """Generate/update cached overview for today. Called hourly + at midnight."""
-    zone = timezone(timedelta(hours=8))
-    today = datetime.now(zone).strftime("%Y-%m-%d")
-    yest = (datetime.now(zone) - timedelta(days=1)).strftime("%Y-%m-%d")
-
-    day_start = f"{today}T00:00:00+08:00"
-    day_end = f"{today}T23:59:59+08:00"
-    yest_start = f"{yest}T00:00:00+08:00"
-    yest_end = f"{yest}T23:59:59+08:00"
-
-    t_stats = compute_stats(await store.query_range(config.user_id, start=day_start, end=day_end, limit=2000))
-    y_stats = compute_stats(await store.query_range(config.user_id, start=yest_start, end=yest_end, limit=2000))
-
-    overview_text = None
-    try:
-        lines = [f"{k}: {v}" for k, v in [
-            ("步数", f"{t_stats.get('steps', 0)} 步"), ("编码", f"{t_stats.get('coding_minutes', 0):.0f} 分钟"),
-            ("消费", f"¥{t_stats.get('total_spent', 0):.0f}"), ("屏幕", f"{t_stats.get('screen_minutes', 0):.0f} 分钟"),
-            ("通知", f"{t_stats.get('notification_count', 0)} 条"), ("睡眠", f"{t_stats.get('sleep_hours', 0):.1f} 小时"),
-        ]]
-        ylines = [f"{k}: {v}" for k, v in [
-            ("步数", f"{y_stats.get('steps', 0)} 步"), ("编码", f"{y_stats.get('coding_minutes', 0):.0f} 分钟"),
-            ("消费", f"¥{y_stats.get('total_spent', 0):.0f}"), ("屏幕", f"{y_stats.get('screen_minutes', 0):.0f} 分钟"),
-            ("通知", f"{y_stats.get('notification_count', 0)} 条"), ("睡眠", f"{y_stats.get('sleep_hours', 0):.1f} 小时"),
-        ]]
-        prompt = f"用2-3句温暖中文总结今天({today}) vs 昨天({yest})的概况。\n今天:\n" + "\n".join(lines) + "\n\n昨天:\n" + "\n".join(ylines)
-        overview_text = await call_llm(prompt, model=FAST_MODEL, max_tokens=200)
-    except Exception as e:
-        logger.warning(f"Overview generation failed: {e}")
-
-    cards = _build_overview_cards_from_snapshot(t_stats, y_stats)
-    _overview_cache[today] = {"text": overview_text, "cards": cards}
-
+# ── Lifespan ────────────────────────────────────────────────
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     await store.init()
-    scheduler.every_interval(minutes=60, fn=_interval_summary_job, name="interval-summary")
-    scheduler.every_day(hour=0, minute=0, fn=_daily_summary_job, name="daily-summary")
-    scheduler.every_day(hour=0, minute=5, fn=_weekly_summary_job, name="weekly-summary")
-    scheduler.every_day(hour=0, minute=10, fn=_monthly_summary_job, name="monthly-summary")
+    scheduler.every_interval(minutes=60, fn=_interval_job, name="interval-summary")
+    scheduler.every_day(hour=0, minute=0, fn=_daily_job, name="daily-summary")
+    scheduler.every_day(hour=0, minute=5, fn=_weekly_job,
+                        name="weekly-summary", days_of_week=[0])  # Monday only
+    scheduler.every_day(hour=0, minute=10, fn=_monthly_job,
+                        name="monthly-summary", days_of_month=[1])  # 1st only
     yield
     scheduler.stop()
     await store.close()
@@ -325,16 +88,18 @@ app = FastAPI(title="Zendo Server", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
-# ─── REST API ────────────────────────────────────────────
+# ─── REST API ────────────────────────────────────────────────
 
 @app.get("/ping")
 async def ping():
     return {"status": "ok"}
 
 
+# ── Events ──────────────────────────────────────────────────
+
 @app.get("/events/{user_id}")
 async def get_events(user_id: str, limit: int = 50, cursor: str | None = None, type: str | None = None):
-    """Get events with cursor-based pagination. Optional type filter (e.g. ai.summary.interval)."""
+    """Get events with cursor-based pagination. Optional type filter."""
     rows = await store.query(user_id, limit=limit + 1, before=cursor, event_type=type)
     has_more = len(rows) > limit
     if has_more:
@@ -343,6 +108,20 @@ async def get_events(user_id: str, limit: int = 50, cursor: str | None = None, t
     return {"events": rows, "next_cursor": next_cursor}
 
 
+@app.get("/events/{user_id}/hour")
+async def get_events_hour(user_id: str, date: str, hour: int, limit: int = 100):
+    """Get raw events for a specific hour (UTC+8)."""
+    zone = timezone(timedelta(hours=8))
+    beijing_start = datetime.fromisoformat(f"{date}T{hour:02d}:00:00").replace(tzinfo=zone)
+    beijing_end = datetime.fromisoformat(f"{date}T{hour:02d}:59:59").replace(tzinfo=zone)
+    start = beijing_start.astimezone(timezone.utc).isoformat()
+    end = beijing_end.astimezone(timezone.utc).isoformat()
+    rows = await store.query_range(user_id, start=start, end=end, limit=limit)
+    return {"events": rows, "hour": hour, "date": date}
+
+
+# ── Stats ───────────────────────────────────────────────────
+
 @app.get("/stats/{user_id}")
 async def get_stats(
     user_id: str,
@@ -350,21 +129,14 @@ async def get_stats(
     date: str | None = None,
     with_insights: bool = False,
 ):
-    """Get aggregated stats for a given period.
-
-    period: "today" | "yesterday" | "week" | "month" | "date"
-    date: required when period="date" (YYYY-MM-DD), used for "today"/"yesterday" offset
-    with_insights: also generate AI insights comparing with previous period
-    """
-    now = datetime.now(timezone.utc)
+    """Get aggregated stats. Insights served from cache (no on-demand AI)."""
     zone = timezone(timedelta(hours=8))
-    local_now = now.astimezone(zone)
+    local_now = datetime.now(timezone.utc).astimezone(zone)
 
     if period == "today":
         target_date = local_now.strftime("%Y-%m-%d")
     elif period == "yesterday":
-        yesterday = local_now - timedelta(days=1)
-        target_date = yesterday.strftime("%Y-%m-%d")
+        target_date = (local_now - timedelta(days=1)).strftime("%Y-%m-%d")
     elif period == "date" and date:
         target_date = date
     elif period == "week":
@@ -374,25 +146,13 @@ async def get_stats(
     else:
         return {"error": f"Invalid period: {period}"}, 400
 
-    # Fetch events
     if period in ("today", "yesterday", "date"):
-        day_start = f"{target_date}T00:00:00+08:00"
-        day_end = f"{target_date}T23:59:59+08:00"
-        events = await store.query_range(user_id, start=day_start, end=day_end, limit=2000)
+        start, end = utc_range_for_local_date(target_date)
+        events = await store.query_range(user_id, start=start, end=end, limit=2000)
         stats = compute_stats(events)
         stats["date"] = target_date
 
-        yesterday_stats = None
-        if with_insights:
-            yest_date = (datetime.fromisoformat(target_date) - timedelta(days=1)).strftime("%Y-%m-%d")
-            yest_start = f"{yest_date}T00:00:00+08:00"
-            yest_end = f"{yest_date}T23:59:59+08:00"
-            yest_events = await store.query_range(user_id, start=yest_start, end=yest_end, limit=2000)
-            yesterday_stats = compute_stats(yest_events)
-            yesterday_stats["date"] = yest_date
-
     elif period == "week":
-        # Monday of this week
         weekday = local_now.weekday()
         monday = local_now - timedelta(days=weekday)
         week_start = monday.strftime("%Y-%m-%dT00:00:00+08:00")
@@ -401,42 +161,35 @@ async def get_stats(
         stats["date"] = target_date
         stats["week_start"] = monday.strftime("%Y-%m-%d")
 
-        yesterday_stats = None
-        if with_insights:
-            last_monday = monday - timedelta(days=7)
-            last_week_start = last_monday.strftime("%Y-%m-%dT00:00:00+08:00")
-            last_events = await store.query_range(user_id, start=last_week_start, end=week_start, limit=5000)
-            yesterday_stats = compute_stats(last_events)
-
     elif period == "month":
         month_start = local_now.replace(day=1).strftime("%Y-%m-%dT00:00:00+08:00")
         events = await store.query_range(user_id, start=month_start, limit=10000)
         stats = compute_stats(events)
         stats["date"] = target_date
         stats["month_start"] = month_start[:10]
-        yesterday_stats = None
 
     result = {"period": period, "stats": stats}
 
     if with_insights:
-        # Check cache first (populated by midnight job)
-        cached_insights = _insights_cache.get(target_date)
-        if cached_insights:
-            result["insights"] = cached_insights
-        elif yesterday_stats:
-            insights = await generate_insights(stats, yesterday_stats)
-            _insights_cache[target_date] = insights
+        insights = summary_cache.get_insights(user_id, target_date)
+        if insights is not None:
             result["insights"] = insights
 
     return result
 
 
-# Caches: updated by scheduled jobs, read by endpoints (no AI calls on-demand)
-_overview_cache: dict[str, dict] = {}
-_insights_cache: dict[str, list] = {}
+# ── Overview (compat, backed by SummaryCache) ────────────────
 
-def _build_overview_cards_from_snapshot(stats: dict, yest_stats: dict | None) -> list[dict]:
-    """Build stat cards from stored stats snapshot (no DB query needed)."""
+def _fmt_min(m: float) -> str:
+    if not m or m <= 0:
+        return "—"
+    if m >= 60:
+        return f"{m/60:.1f}h"
+    return f"{m:.0f}m"
+
+
+def _build_overview_cards(stats: dict, yest_stats: dict | None = None) -> list[dict]:
+    """Build stat cards with optional day-over-day comparison."""
     def _cmp(key):
         v, yv = stats.get(key), (yest_stats or {}).get(key)
         if v is not None and yv is not None and yv != 0:
@@ -457,95 +210,95 @@ def _build_overview_cards_from_snapshot(stats: dict, yest_stats: dict | None) ->
         _card("sleep_hours", "moon", "睡眠", round(stats.get("sleep_hours", 0) or 0, 1), "小时"),
     ]
 
+
 @app.get("/overview/{user_id}")
 async def get_overview(user_id: str, date: str | None = None):
-    """Get AI-generated daily overview. Served from cache (updated hourly). Never calls AI."""
-    zone = timezone(timedelta(hours=8))
-    target_date = date or datetime.now(zone).strftime("%Y-%m-%d")
+    """Get overview. Served from cache, falls back to stats computation. Never calls AI."""
+    target_date = date or today_str()
 
-    # 1. Memory cache (updated by hourly job)
-    cached = _overview_cache.get(target_date)
+    # 1. Try cache (from pipeline-generated daily summary)
+    cached = await summary_cache.get(user_id, "daily", target_date)
     if cached:
-        return {"date": target_date, "text": cached["text"], "cards": cached["cards"]}
+        yest_stats = cached.get("stats", {})  # stats already includes comparison
+        return {
+            "date": target_date,
+            "text": cached.get("overview"),
+            "cards": _build_overview_cards(cached.get("stats", {}), yest_stats),
+        }
 
-    # 2. Stored daily summary event (for past days)
+    # 2. Try stored daily summary event (for past days, old schema)
     daily_events = await store.query(user_id, limit=5, event_type="ai.summary.daily")
     for e in daily_events:
-        try:
-            raw = json.loads(e.get("raw_data", "{}"))
-        except Exception:
-            raw = {}
+        raw = e.get("raw_data", "{}")
+        if isinstance(raw, str):
+            try: raw = json.loads(raw)
+            except Exception: continue
         if raw.get("date") == target_date:
-            cards = _build_overview_cards_from_snapshot(
-                raw.get("stats", {}), raw.get("yest_stats")
-            ) if raw.get("stats") else []
-            return {"date": target_date, "text": raw.get("overview"), "cards": cards}
+            stats = raw.get("stats", {})
+            yest = raw.get("yest_stats")
+            return {
+                "date": target_date,
+                "text": raw.get("overview"),
+                "cards": _build_overview_cards(stats, yest),
+            }
 
-    # 3. No data yet — compute cards from stats, no AI text
-    day_start = f"{target_date}T00:00:00+08:00"
-    day_end = f"{target_date}T23:59:59+08:00"
+    # 3. Fallback: compute stats, no AI text
+    start, end = utc_range_for_local_date(target_date)
+    stats = compute_stats(await store.query_range(user_id, start=start, end=end, limit=2000))
+
     yest_date = (datetime.fromisoformat(target_date) - timedelta(days=1)).strftime("%Y-%m-%d")
-    yest_start = f"{yest_date}T00:00:00+08:00"
-    yest_end = f"{yest_date}T23:59:59+08:00"
+    ys, ye = utc_range_for_local_date(yest_date)
+    yest_stats = compute_stats(await store.query_range(user_id, start=ys, end=ye, limit=2000))
 
-    stats = compute_stats(await store.query_range(user_id, start=day_start, end=day_end, limit=2000))
-    yest_stats = compute_stats(await store.query_range(user_id, start=yest_start, end=yest_end, limit=2000))
-    cards = _build_overview_cards_from_snapshot(stats, yest_stats)
-    return {"date": target_date, "text": None, "cards": cards}
-
-
-@app.get("/events/{user_id}/hour")
-async def get_events_hour(user_id: str, date: str, hour: int, limit: int = 100):
-    """Get raw events for a specific hour (UTC+8)."""
-    zone = timezone(timedelta(hours=8))
-    utc_zone = timezone.utc
-    # Convert Beijing time range to UTC for SQLite comparison
-    beijing_start = datetime.fromisoformat(f"{date}T{hour:02d}:00:00").replace(tzinfo=zone)
-    beijing_end = datetime.fromisoformat(f"{date}T{hour:02d}:59:59").replace(tzinfo=zone)
-    start = beijing_start.astimezone(utc_zone).isoformat()
-    end = beijing_end.astimezone(utc_zone).isoformat()
-    rows = await store.query_range(user_id, start=start, end=end, limit=limit)
-    return {"events": rows, "hour": hour, "date": date}
+    return {
+        "date": target_date,
+        "text": None,
+        "cards": _build_overview_cards(stats, yest_stats),
+    }
 
 
-def _fmt_min(m: float) -> str:
-    if not m or m <= 0:
-        return "—"
-    if m >= 60:
-        return f"{m/60:.1f}h"
-    return f"{m:.0f}m"
+# ── Unified Summary endpoints ────────────────────────────────
+
+@app.get("/summary/{user_id}/{period}")
+async def get_summary(user_id: str, period: str, date: str | None = None):
+    """Get a cached summary for a period. Never calls AI on demand.
+
+    period: "daily" | "weekly" | "monthly" | "interval"
+    date: YYYY-MM-DD for daily, week label for weekly, month label for monthly
+    """
+    target = date or today_str()
+    result = await summary_cache.get(user_id, period, target)
+    if result:
+        return result
+    return {"period": period, "date": target, "found": False}
 
 
-@app.post("/summary/{user_id}/{date}")
-async def trigger_summary(user_id: str, date: str):
-    """Generate a daily summary for a given date (YYYY-MM-DD)."""
-    all_events = await store.query(user_id, limit=1000)
-    day_events = [e for e in all_events if e["timestamp"].startswith(date)]
+@app.post("/summary/{user_id}/{period}/{date}")
+async def trigger_summary(user_id: str, period: str, date: str):
+    """Manually trigger summary generation for any period.
 
-    if not day_events:
-        day_events = all_events[:200]
-
+    period: "daily" | "weekly" | "monthly" | "interval"
+    date: identifier for the period
+    """
     try:
-        summary = await generate_daily_summary(day_events)
+        result = await generate_summary(store, user_id, period, date, summary_cache)
     except RuntimeError as e:
         return {"error": str(e), "hint": "Set ANTHROPIC_API_KEY or ai.api_key in config.yaml"}
 
-    summary_msg = Message(
-        msg_id=str(uuid.uuid4()),
-        msg_type=MsgType.EVENT,
-        sender=Sender.SERVER,
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        payload={
-            "event_id": str(uuid.uuid4()),
-            "event_type": "ai.summary.daily",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "raw": {"date": date, "summary": summary},
-        },
-    )
-    await store.insert(user_id, summary_msg)
-    _overview_cache.pop(date, None)  # invalidate overview cache
-    return {"date": date, "summary": summary, "event_count": len(day_events)}
+    if result is None:
+        return {"error": "No events found for this period", "period": period, "date": date}
 
+    return result
+
+
+# Backward compat: POST /summary/{user_id}/{date} (no period in path)
+@app.post("/summary/{user_id}/{date}")
+async def trigger_summary_daily(user_id: str, date: str):
+    """[Backward compat] Trigger daily summary. Use /summary/{user_id}/daily/{date} instead."""
+    return await trigger_summary(user_id, "daily", date)
+
+
+# ── Voice / Audio ────────────────────────────────────────────
 
 @app.post("/parse-voice/{user_id}")
 async def trigger_voice_parse(user_id: str, event_id: str):
@@ -575,7 +328,7 @@ async def trigger_voice_parse(user_id: str, event_id: str):
 
 @app.post("/audio/{user_id}")
 async def upload_audio(user_id: str, file: UploadFile):
-    """Receive audio file from Android, return URL for use in mobile.voice event."""
+    """Receive audio file from Android."""
     if not file.filename:
         return {"error": "no file"}, 400
 
@@ -603,7 +356,7 @@ async def serve_audio(user_id: str, filename: str):
     return FileResponse(filepath, media_type="audio/aac")
 
 
-# ─── WebSocket ───────────────────────────────────────────
+# ── WebSocket ────────────────────────────────────────────────
 
 @app.websocket("/ws/{user_id}/{device_type}")
 async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
@@ -626,7 +379,6 @@ async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
                 event_type = msg.payload.get("event_type", "")
                 event_raw = msg.payload.get("raw", {})
 
-                # Voice: audio uploaded, needs ASR + parse
                 if event_type == "mobile.voice":
                     transcript = event_raw.get("transcript", "")
                     audio_url = event_raw.get("audio_url", "")
@@ -635,7 +387,6 @@ async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
                     elif audio_url:
                         asyncio.create_task(_handle_audio_parse(user_id, event_id, audio_url))
 
-                # Text: already has text, parse directly
                 elif event_type == "mobile.text":
                     text = event_raw.get("text", "")
                     if text:
@@ -662,7 +413,7 @@ async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
         await hub.disconnect(user_id, device_type)
 
 
-# ─── AI pipeline helpers ─────────────────────────────────
+# ── AI pipeline helpers ──────────────────────────────────────
 
 async def _handle_user_input(user_id: str, event_id: str, text: str):
     """Parse user input (voice transcript or typed text) and store results."""
@@ -717,7 +468,6 @@ async def _store_parsed_results(user_id: str, voice_event_id: str, result: dict,
             "action": action,
             "target": target,
         })
-        # Relay to desktop for execution
         command_msg = Message.create(
             MsgType.COMMAND, Sender.SERVER,
             {

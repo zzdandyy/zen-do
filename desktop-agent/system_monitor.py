@@ -21,6 +21,9 @@ class SystemMonitor:
         self._prev_bluetooth: str = ""
         self._prev_usb: str = ""
         self._prev_audio: str = ""
+        self._prev_cpu: float = -1.0
+        self._prev_mem: float = -1.0
+        self._last_stats_emit: float = 0.0  # monotonic timestamp of last emit
 
     async def run(self):
         self._running = True
@@ -105,10 +108,21 @@ class SystemMonitor:
         else:
             return
 
-        await self._emit("desktop.system.stats", {
-            "cpu_percent": cpu,
-            "memory_percent": mem,
-        })
+        # Only emit on significant change (>5% diff) or after 5 minutes
+        import time as _time
+        now = _time.monotonic()
+        cpu_changed = abs(cpu - self._prev_cpu) > 5
+        mem_changed = abs(mem - self._prev_mem) > 5
+        time_elapsed = now - self._last_stats_emit > 300  # 5 min
+
+        if cpu_changed or mem_changed or time_elapsed:
+            self._prev_cpu = cpu
+            self._prev_mem = mem
+            self._last_stats_emit = now
+            await self._emit("desktop.system.stats", {
+                "cpu_percent": cpu,
+                "memory_percent": mem,
+            })
 
     # ── Bluetooth ─────────────────────────────────
 
