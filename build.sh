@@ -28,39 +28,26 @@ else
     echo "  SKIP: Java SDK not available (build on a dev machine with Android Studio)"
 fi
 
-# ── 2. Desktop Agent ─────────────────────────────────────
+# ── 2. Desktop Agent (.app) ─────────────────────────────
 echo ""
 echo "[2/3] Desktop Agent"
 
-AGENT_DIST="$DIST/desktop-agent"
-rm -rf "$AGENT_DIST"
-mkdir -p "$AGENT_DIST"
-
-cp desktop-agent/*.py "$AGENT_DIST/"
-cp desktop-agent/agent.yaml "$AGENT_DIST/"
-cp desktop-agent/requirements.txt "$AGENT_DIST/"
-cp -r desktop-agent/web "$AGENT_DIST/web/"
-[ -f desktop-agent/Zendo.icns ] && cp desktop-agent/Zendo.icns "$AGENT_DIST/"
-
-# Run script
-cat > "$AGENT_DIST/run.sh" << 'RUNEOF'
-#!/usr/bin/env bash
-set -e
-cd "$(dirname "$0")"
-echo "=== Zendo Desktop Agent ==="
-if [ ! -d .venv ]; then
-    python3 -m venv .venv
-    .venv/bin/pip install -r requirements.txt -q
-    echo "Dependencies installed."
+if [[ "$(uname)" == "Darwin" ]] && command -v python3 &>/dev/null; then
+    if [ ! -d .venv ]; then
+        make install 2>&1 | tail -1
+    fi
+    make build-agent 2>&1 | tail -5
+    APP="desktop-agent/dist/Zendo Agent.app"
+    if [ -d "$APP" ]; then
+        mkdir -p "$DIST/macos"
+        cp -R "$APP" "$DIST/macos/"
+        echo "  → dist/macos/Zendo Agent.app"
+    else
+        echo "  WARN: .app not found — PyInstaller build may have failed"
+    fi
+else
+    echo "  SKIP: macOS required (build on a Mac with PyInstaller)"
 fi
-.venv/bin/python main.py
-RUNEOF
-chmod +x "$AGENT_DIST/run.sh"
-
-# Package
-tar -czf "$DIST/zendo-agent.tar.gz" -C "$DIST" desktop-agent
-rm -rf "$AGENT_DIST"
-echo "  → dist/zendo-agent.tar.gz"
 
 # ── 3. Server ────────────────────────────────────────────
 echo ""
@@ -83,5 +70,5 @@ ls -lh "$DIST/" 2>/dev/null
 echo ""
 echo "Distributables:"
 echo "  Android APK:    dist/android/zendo-debug.apk"
-echo "  Desktop Agent:  dist/zendo-agent.tar.gz"
+echo "  Desktop Agent:  dist/macos/Zendo Agent.app"
 echo "  Server image:   zen-do-server (local Docker)"
