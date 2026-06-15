@@ -119,6 +119,7 @@ async def _daily_summary_job():
 
         insights = await generate_insights(today_stats, yest_stats)
         if insights:
+            _insights_cache[today] = insights
             insight_msg = Message(
                 msg_id=str(uuid.uuid4()),
                 msg_type=MsgType.EVENT,
@@ -418,14 +419,21 @@ async def get_stats(
     result = {"period": period, "stats": stats}
 
     if with_insights:
-        insights = await generate_insights(stats, yesterday_stats)
-        result["insights"] = insights
+        # Check cache first (populated by midnight job)
+        cached_insights = _insights_cache.get(target_date)
+        if cached_insights:
+            result["insights"] = cached_insights
+        elif yesterday_stats:
+            insights = await generate_insights(stats, yesterday_stats)
+            _insights_cache[target_date] = insights
+            result["insights"] = insights
 
     return result
 
 
-# Overview cache: {date: {text, cards, stats_hash}}
+# Caches: updated by scheduled jobs, read by endpoints (no AI calls on-demand)
 _overview_cache: dict[str, dict] = {}
+_insights_cache: dict[str, list] = {}
 
 def _build_overview_cards_from_snapshot(stats: dict, yest_stats: dict | None) -> list[dict]:
     """Build stat cards from stored stats snapshot (no DB query needed)."""
