@@ -35,9 +35,9 @@ class LocationCollector(
     }
 
     override fun start() {
-        val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 120_000)
-            .setMinUpdateIntervalMillis(60_000)
-            .setMaxUpdateDelayMillis(300_000)
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 60_000)
+            .setMinUpdateIntervalMillis(30_000)
+            .setMaxUpdateDelayMillis(120_000)
             .build()
         try {
             client.requestLocationUpdates(request, callback, Looper.getMainLooper())
