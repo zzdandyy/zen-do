@@ -674,7 +674,25 @@ class EventPreprocessor:
                 ts = local_time(e.get("timestamp", ""))
                 msg = raw.get("message", "")
                 repo = raw.get("repo", "")
-                lines.append(f"  {ts} [{repo}] {msg[:80]}")
+                diff = raw.get("diff_stat", "")
+                diff_str = f" ({diff})" if diff else ""
+                lines.append(f"  {ts} [{repo}] {msg[:80]}{diff_str}")
+
+        # IDE projects (extract from foreground events)
+        ide_projects: set[str] = set()
+        for e in events:
+            if e.get("event_type") == "desktop.app.foreground":
+                raw = parse_raw(e)
+                proj = raw.get("ide_project", "")
+                name = raw.get("ide_name", "")
+                if proj:
+                    ide_projects.add(proj)
+                elif name and _is_coding_app(name):
+                    ide_projects.add(name)
+        if ide_projects:
+            lines.append(f"\n### 编码项目")
+            for proj in sorted(ide_projects):
+                lines.append(f"  - {proj}")
 
         # Voice transcripts
         voice_events = [e for e in events if e.get("event_type") == "mobile.voice"]
