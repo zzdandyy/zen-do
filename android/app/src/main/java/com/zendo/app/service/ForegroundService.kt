@@ -15,7 +15,7 @@ import com.zendo.app.MainActivity
 import com.zendo.app.collectors.*
 import com.zendo.app.config.AppConfig
 import com.zendo.app.data.EventDao
-import com.zendo.app.data.EventDatabase
+import com.zendo.app.data.AppDatabase
 import com.zendo.app.data.WsClient
 
 class ForegroundService : Service() {
@@ -30,12 +30,11 @@ class ForegroundService : Service() {
         Log.i(TAG, "onCreate")
 
         // Room
-        val db = EventDatabase.get(this)
+        val db = AppDatabase.get(this)
         dao = db.eventDao()
 
         // WebSocket
         wsClient = WsClient(AppConfig.SERVER_URL, AppConfig.USER_ID)
-        wsClient.setDao(dao)
         wsClient.connect()
 
         // Pipeline
@@ -79,7 +78,7 @@ class ForegroundService : Service() {
         Log.i(TAG, "onDestroy")
         collectors.forEach { it.stop() }
         pipeline.stop()
-        wsClient.close()
+        wsClient.disconnect()
         wakeLock?.release()
         super.onDestroy()
     }

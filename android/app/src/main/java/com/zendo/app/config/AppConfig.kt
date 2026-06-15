@@ -9,5 +9,5 @@ package com.zendo.app.config
  */
 object AppConfig {
     const val USER_ID = "default"
-    const val SERVER_URL = "ws://10.0.2.2:8765"
+    const val SERVER_URL = "wss://yuyuyu.uno"
 }

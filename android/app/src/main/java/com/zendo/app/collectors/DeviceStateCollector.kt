@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import com.zendo.app.data.Event
 import org.json.JSONObject
-import java.time.Instant
 
 class DeviceStateCollector(
     private val context: Context,
@@ -18,28 +17,23 @@ class DeviceStateCollector(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             val event = when (intent.action) {
-                Intent.ACTION_BOOT_COMPLETED -> Event(
-                    timestamp = now(),
+                Intent.ACTION_BOOT_COMPLETED -> Event.create(
                     eventType = "android.device.boot",
                     rawData = JSONObject().put("boot_time_ms", System.currentTimeMillis()).toString()
                 )
-                Intent.ACTION_SHUTDOWN -> Event(
-                    timestamp = now(),
+                Intent.ACTION_SHUTDOWN -> Event.create(
                     eventType = "android.device.shutdown",
                     rawData = "{}"
                 )
-                Intent.ACTION_SCREEN_ON -> Event(
-                    timestamp = now(),
+                Intent.ACTION_SCREEN_ON -> Event.create(
                     eventType = "android.device.screen_on",
                     rawData = "{}"
                 )
-                Intent.ACTION_SCREEN_OFF -> Event(
-                    timestamp = now(),
+                Intent.ACTION_SCREEN_OFF -> Event.create(
                     eventType = "android.device.screen_off",
                     rawData = "{}"
                 )
-                Intent.ACTION_USER_PRESENT -> Event(
-                    timestamp = now(),
+                Intent.ACTION_USER_PRESENT -> Event.create(
                     eventType = "android.device.unlock",
                     rawData = "{}"
                 )
@@ -49,8 +43,7 @@ class DeviceStateCollector(
                     val pct = if (scale > 0) level.toFloat() / scale else -1f
                     val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)
                     val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) / 10f
-                    Event(
-                        timestamp = now(),
+                    Event.create(
                         eventType = "android.device.battery",
                         rawData = JSONObject().apply {
                             put("level", pct)
@@ -66,13 +59,11 @@ class DeviceStateCollector(
                         }.toString()
                     )
                 }
-                Intent.ACTION_POWER_CONNECTED -> Event(
-                    timestamp = now(),
+                Intent.ACTION_POWER_CONNECTED -> Event.create(
                     eventType = "android.device.power_connected",
                     rawData = "{}"
                 )
-                Intent.ACTION_POWER_DISCONNECTED -> Event(
-                    timestamp = now(),
+                Intent.ACTION_POWER_DISCONNECTED -> Event.create(
                     eventType = "android.device.power_disconnected",
                     rawData = "{}"
                 )
@@ -100,5 +91,4 @@ class DeviceStateCollector(
         try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
     }
 
-    private fun now() = Instant.now().toString()
 }

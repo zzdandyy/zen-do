@@ -1,7 +1,18 @@
+import sys
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel
+
+
+def _is_frozen() -> bool:
+    return getattr(sys, "frozen", False)
+
+
+def _bundled_dir() -> Path:
+    if _is_frozen():
+        return Path(sys._MEIPASS)
+    return Path(__file__).parent
 
 
 class Config(BaseModel):
@@ -15,11 +26,22 @@ class Config(BaseModel):
 
     @classmethod
     def load(cls, path: str | None = None) -> "Config":
-        if path is None:
-            p = Path("agent.yaml")
-        else:
+        if path is not None:
             p = Path(path)
+        elif _is_frozen():
+            p = Path.home() / ".zendo" / "agent.yaml"
+            if not p.exists():
+                _seed_config(p)
+        else:
+            p = Path("agent.yaml")
         if p.exists():
             data = yaml.safe_load(p.read_text()) or {}
             return cls(**data)
         return cls()
+
+
+def _seed_config(target: Path) -> None:
+    bundled = _bundled_dir() / "agent.yaml"
+    if bundled.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(bundled.read_text())

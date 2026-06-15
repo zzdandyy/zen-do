@@ -6,12 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import com.google.android.gms.location.ActivityRecognition
+import com.google.android.gms.location.ActivityRecognitionResult
 import com.google.android.gms.location.ActivityTransition
 import com.google.android.gms.location.ActivityTransitionRequest
+import com.google.android.gms.location.ActivityTransitionResult
 import com.google.android.gms.location.DetectedActivity
 import com.zendo.app.data.Event
 import org.json.JSONObject
-import java.time.Instant
 
 class ActivityCollector(
     private val context: Context,
@@ -25,16 +26,13 @@ class ActivityCollector(
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             if (intent.action != ACTION_ACTIVITY_RECEIVED) return
-            if (!ActivityTransition.hasResult(intent)) return
-
-            val result = ActivityTransition.extractResult(intent) ?: return
+            val result = ActivityTransitionResult.extractResult(intent) ?: return
             for (event in result.transitionEvents) {
                 val type = activityName(event.activityType)
                 val now = System.currentTimeMillis()
                 val durationMs = if (lastActivity == type) now - lastActivityTime else 0
 
-                pipeline.offer(Event(
-                    timestamp = Instant.now().toString(),
+                pipeline.offer(Event.create(
                     eventType = "android.sensor.activity",
                     rawData = JSONObject().apply {
                         put("type", type)

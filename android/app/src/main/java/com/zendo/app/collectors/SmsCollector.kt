@@ -8,7 +8,6 @@ import android.os.Looper
 import android.provider.Telephony
 import com.zendo.app.data.Event
 import org.json.JSONObject
-import java.time.Instant
 
 class SmsCollector(
     private val context: Context,
@@ -42,8 +41,7 @@ class SmsCollector(
                 val body = if (bodyIdx >= 0) cursor.getString(bodyIdx) ?: "" else ""
                 val date = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
 
-                pipeline.offer(Event(
-                    timestamp = Instant.now().toString(),
+                pipeline.offer(Event.create(
                     eventType = "android.telephony.sms",
                     rawData = JSONObject().apply {
                         put("type", if (type == Telephony.Sms.MESSAGE_TYPE_SENT) "sent" else "received")

@@ -6,7 +6,6 @@ import com.zendo.app.data.Event
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
-import java.time.Instant
 
 class VoiceCollector(
     private val context: Context,
@@ -65,8 +64,7 @@ class VoiceCollector(
 
         // The audio file will be uploaded via REST API /audio/{userId}.
         // Emit the metadata event; upload happens separately.
-        pipeline.offer(Event(
-            timestamp = Instant.now().toString(),
+        pipeline.offer(Event.create(
             eventType = "mobile.voice",
             rawData = JSONObject().apply {
                 put("duration_s", durationMs / 1000.0)

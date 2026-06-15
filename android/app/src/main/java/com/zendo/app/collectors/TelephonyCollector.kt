@@ -7,7 +7,6 @@ import android.provider.CallLog
 import com.zendo.app.data.Event
 import kotlinx.coroutines.*
 import org.json.JSONObject
-import java.time.Instant
 
 class TelephonyCollector(
     private val context: Context,
@@ -61,8 +60,7 @@ class TelephonyCollector(
     private fun emitCall(type: String, number: String, durationSec: Long, ringStartMs: Long) {
         val isMissed = type == "incoming" && durationSec == 0L
         scope.launch {
-            pipeline.offer(Event(
-                timestamp = Instant.now().toString(),
+            pipeline.offer(Event.create(
                 eventType = "android.telephony.call",
                 rawData = JSONObject().apply {
                     put("type", if (isMissed) "missed" else type)

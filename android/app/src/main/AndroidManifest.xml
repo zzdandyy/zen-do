@@ -50,7 +50,9 @@
     <application
         android:name=".ZendoApp"
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
         android:label="Zendo"
+        android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.Zendo">
 

@@ -32,7 +32,9 @@ make run-agent     # Start desktop agent (tray + web UI :19199)
 make test          # Run all tests
 make test-ai       # AI pipeline only (mock if no API key)
 make setup-hooks   # Install git + shell hooks
+make build-agent   # Package desktop agent as macOS .app (PyInstaller)
 bash deploy/deploy.sh  # Deploy server to production (Docker + nginx)
+cd android && ./gradlew assembleDebug  # Build Android APK
 ```
 
 ## Deployment
@@ -89,6 +91,6 @@ All three endpoints share the same server URL. Change one config file per platfo
 |----------|-------------|-----|-------------|------------|
 | Server | `server/config.yaml` + env | `ZENDO_PORT` etc. | `8765` | `8765` |
 | Desktop | `desktop-agent/agent.yaml` | `server_url` | `ws://localhost:8765` | `wss://yuyuyu.uno` |
-| Android | `config/AppConfig.kt` | `SERVER_URL` | `ws://10.0.2.2:8765` | `wss://yuyuyu.uno` |
+| Android | `android/.../config/AppConfig.kt` | `SERVER_URL` | `ws://10.0.2.2:8765` | `wss://yuyuyu.uno` |
 
 Server reads `server/config.yaml` (gitignored). All keys overridable via `ZENDO_*` env vars. AI key set via `ANTHROPIC_API_KEY` env var or `ai.api_key` in config.

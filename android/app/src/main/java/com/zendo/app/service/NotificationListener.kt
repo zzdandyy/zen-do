@@ -6,7 +6,6 @@ import android.util.Log
 import com.zendo.app.collectors.EventPipeline
 import com.zendo.app.data.Event
 import org.json.JSONObject
-import java.time.Instant
 
 class NotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -14,8 +13,7 @@ class NotificationListener : NotificationListenerService() {
         val n = sbn.notification
         val extras = n.extras
 
-        pipeline!!.offer(Event(
-            timestamp = Instant.now().toString(),
+        pipeline!!.offer(Event.create(
             eventType = "android.notification.posted",
             rawData = JSONObject().apply {
                 put("package_name", sbn.packageName)
@@ -36,8 +34,7 @@ class NotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (pipeline == null) return
-        pipeline!!.offer(Event(
-            timestamp = Instant.now().toString(),
+        pipeline!!.offer(Event.create(
             eventType = "android.notification.removed",
             rawData = JSONObject().apply {
                 put("package_name", sbn.packageName)

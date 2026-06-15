@@ -6,7 +6,6 @@ import android.os.Looper
 import com.google.android.gms.location.*
 import com.zendo.app.data.Event
 import org.json.JSONObject
-import java.time.Instant
 
 class LocationCollector(
     private val context: Context,
@@ -19,8 +18,7 @@ class LocationCollector(
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val loc = result.lastLocation ?: return
-            pipeline.offer(Event(
-                timestamp = Instant.now().toString(),
+            pipeline.offer(Event.create(
                 eventType = "android.location.position",
                 rawData = JSONObject().apply {
                     put("lat", loc.latitude)

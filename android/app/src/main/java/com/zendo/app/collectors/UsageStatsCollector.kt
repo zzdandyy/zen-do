@@ -5,7 +5,6 @@ import android.content.Context
 import com.zendo.app.data.Event
 import kotlinx.coroutines.*
 import org.json.JSONObject
-import java.time.Instant
 
 class UsageStatsCollector(
     private val context: Context,
@@ -52,8 +51,7 @@ class UsageStatsCollector(
         if (currentPkg != lastPackage && lastPackage != null) {
             val duration = System.currentTimeMillis() - lastSwitchTime
             if (duration > 2000) {
-                pipeline.offer(Event(
-                    timestamp = Instant.now().toString(),
+                pipeline.offer(Event.create(
                     eventType = "android.usage.foreground",
                     rawData = JSONObject().apply {
                         put("package_name", currentPkg)

@@ -8,7 +8,6 @@ import android.content.IntentFilter
 import android.net.wifi.WifiManager
 import com.zendo.app.data.Event
 import org.json.JSONObject
-import java.time.Instant
 
 class NetworkCollector(
     private val context: Context,
@@ -22,13 +21,11 @@ class NetworkCollector(
                 WifiManager.WIFI_STATE_CHANGED_ACTION -> {
                     val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, -1)
                     when (state) {
-                        WifiManager.WIFI_STATE_ENABLED -> Event(
-                            timestamp = now(),
+                        WifiManager.WIFI_STATE_ENABLED -> Event.create(
                             eventType = "android.network.wifi_connected",
                             rawData = JSONObject().put("ssid", "").put("bssid", "").toString()
                         )
-                        WifiManager.WIFI_STATE_DISABLED -> Event(
-                            timestamp = now(),
+                        WifiManager.WIFI_STATE_DISABLED -> Event.create(
                             eventType = "android.network.wifi_disconnected",
                             rawData = "{}"
                         )
@@ -37,8 +34,7 @@ class NetworkCollector(
                 }
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
                     val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
-                    Event(
-                        timestamp = now(),
+                    Event.create(
                         eventType = "android.network.bluetooth_connected",
                         rawData = JSONObject().apply {
                             put("device_name", device?.name ?: "unknown")
@@ -49,8 +45,7 @@ class NetworkCollector(
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
-                    Event(
-                        timestamp = now(),
+                    Event.create(
                         eventType = "android.network.bluetooth_disconnected",
                         rawData = JSONObject().apply {
                             put("device_name", device?.name ?: "unknown")
@@ -60,8 +55,7 @@ class NetworkCollector(
                 Intent.ACTION_HEADSET_PLUG -> {
                     val state = intent.getIntExtra("state", -1)
                     if (state == 1) {
-                        Event(
-                            timestamp = now(),
+                        Event.create(
                             eventType = "android.network.headphone_plug",
                             rawData = JSONObject().apply {
                                 put("type", "headset")
@@ -69,8 +63,7 @@ class NetworkCollector(
                             }.toString()
                         )
                     } else if (state == 0) {
-                        Event(
-                            timestamp = now(),
+                        Event.create(
                             eventType = "android.network.headphone_unplug",
                             rawData = JSONObject().apply {
                                 put("type", "headset")
@@ -99,5 +92,4 @@ class NetworkCollector(
         try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
     }
 
-    private fun now() = Instant.now().toString()
 }

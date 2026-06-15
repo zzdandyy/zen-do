@@ -59,6 +59,26 @@ setup-hooks:
 
 # ─── util ───────────────────────────────────────────────────
 
+build-agent:
+	cd $(AGENT_DIR) && ../$(VENV_BIN)/pip install pyinstaller -q
+	cd $(AGENT_DIR) && ../$(VENV_BIN)/pyinstaller \
+		--windowed \
+		--name "Zendo Agent" \
+		--icon Zendo.icns \
+		--osx-bundle-identifier com.zendo.agent \
+		--add-data "web:web" \
+		--add-data "agent.yaml:." \
+		--hidden-import Quartz \
+		--hidden-import pystray._darwin \
+		--hidden-import PIL.Image \
+		--hidden-import PIL.ImageDraw \
+		--clean \
+		main.py
+	@echo ""
+	@echo "Built: $(AGENT_DIR)/dist/Zendo Agent.app"
+	@echo "To distribute: zip the .app and share it."
+	@echo "First-time users: right-click → Open (Gatekeeper bypass)."
+
 deploy:
 	bash deploy/deploy.sh
 

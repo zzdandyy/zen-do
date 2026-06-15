@@ -3,7 +3,6 @@ package com.zendo.app.collectors
 import com.zendo.app.data.Event
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.Instant
 
 /**
  * NFC events are received via the foreground Activity's onNewIntent().
@@ -19,8 +18,7 @@ object NfcCollector {
         val techList = JSONArray()
         tag.techList?.forEach { techList.put(it) }
 
-        p.offer(Event(
-            timestamp = Instant.now().toString(),
+        p.offer(Event.create(
             eventType = "android.nfc.tag",
             rawData = JSONObject().apply {
                 put("tag_id", bytesToHex(tag.id))

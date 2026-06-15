@@ -9,7 +9,6 @@ import com.zendo.app.data.Event
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 class BluetoothCollector(
@@ -79,8 +78,7 @@ class BluetoothCollector(
             })
         }
 
-        pipeline.offer(Event(
-            timestamp = Instant.now().toString(),
+        pipeline.offer(Event.create(
             eventType = "android.bluetooth.scan",
             rawData = JSONObject().apply {
                 put("scan_start_ms", startMs)

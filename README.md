@@ -25,6 +25,7 @@ Android App ──── WSS ──── Cloud Server ──── WSS ──�
 make install      # Install Python deps
 make run-server   # Start server on :8765
 make run-agent    # Start desktop agent (tray icon + web UI :19199)
+make build-agent  # Package desktop agent as macOS .app
 make test         # Run all tests
 ```
 
@@ -51,11 +52,15 @@ zendo/
 │   ├── background.js     Tab visit + idle tracking
 │   └── manifest.json
 ├── android/              Android app (Kotlin + Jetpack Compose)
-│   └── app/src/main/java/com/zendo/app/
-│       ├── data/         Room DB, WebSocket client, repository
-│       ├── viewmodel/    MainViewModel
-│       ├── ui/           Timeline, Summary, Voice overlay, Settings
-│       └── navigation/   NavGraph
+│   ├── app/src/main/java/com/zendo/app/
+│   │   ├── collectors/   Event collectors (24 types)
+│   │   ├── service/      ForegroundService, NotificationListener
+│   │   ├── data/         Room DB, WebSocket client, repository
+│   │   ├── viewmodel/    MainViewModel
+│   │   ├── ui/           Timeline, Summary, Voice overlay, Settings
+│   │   ├── navigation/   NavGraph
+│   │   └── config/       AppConfig (server URL + user ID)
+│   └── gradlew           Gradle wrapper
 ├── docs/                 PRD + Architecture + UI Design
 ├── test_*.py             Integration tests
 ├── Makefile
@@ -132,12 +137,28 @@ server_url: "ws://localhost:8765"      # dev
 user_id: "default"
 ```
 
-### Android App (`config/AppConfig.kt`)
+### Android App (`android/.../config/AppConfig.kt`)
 
 ```kotlin
 object AppConfig {
-    const val SERVER_URL = "ws://10.0.2.2:8765"  // dev (emulator)
-    // const val SERVER_URL = "wss://yuyuyu.uno"  // production
+    const val SERVER_URL = "wss://yuyuyu.uno"     // production
+    // const val SERVER_URL = "ws://10.0.2.2:8765"  // dev (emulator)
     const val USER_ID = "default"
 }
 ```
+
+Build the APK:
+
+```bash
+cd android && ./gradlew assembleDebug
+# output: app/build/outputs/apk/debug/app-debug.apk
+```
+
+## Desktop App Packaging
+
+```bash
+make build-agent
+# output: desktop-agent/dist/Zendo Agent.app
+```
+
+Uses PyInstaller to bundle everything into a standalone macOS app. Users don't need Python installed. On first run, config is seeded to `~/.zendo/agent.yaml`.

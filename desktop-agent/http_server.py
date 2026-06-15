@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,7 +11,14 @@ from config import Config
 
 logger = logging.getLogger(__name__)
 
-WEB_DIR = Path(__file__).parent / "web"
+
+def _web_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / "web"
+    return Path(__file__).parent / "web"
+
+
+WEB_DIR = _web_dir()
 
 
 class HttpServer:

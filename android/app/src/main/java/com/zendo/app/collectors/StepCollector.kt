@@ -9,7 +9,6 @@ import android.os.SystemClock
 import com.zendo.app.data.Event
 import kotlinx.coroutines.*
 import org.json.JSONObject
-import java.time.Instant
 
 class StepCollector(
     private val context: Context,
@@ -31,8 +30,7 @@ class StepCollector(
             if (lastSteps > 0 && steps != lastSteps) {
                 val delta = steps - lastSteps
                 if (delta > 0) {
-                    pipeline.offer(Event(
-                        timestamp = Instant.now().toString(),
+                    pipeline.offer(Event.create(
                         eventType = "android.sensor.steps",
                         rawData = JSONObject().apply {
                             put("cumulative_steps", steps)
@@ -57,8 +55,7 @@ class StepCollector(
             while (isActive && isRunning) {
                 delay(intervalMs)
                 if (stepSensor != null && lastSteps > 0) {
-                    pipeline.offer(Event(
-                        timestamp = Instant.now().toString(),
+                    pipeline.offer(Event.create(
                         eventType = "android.sensor.steps",
                         rawData = JSONObject().apply {
                             put("cumulative_steps", lastSteps)
