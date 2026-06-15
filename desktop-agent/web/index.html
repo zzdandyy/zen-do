@@ -26,7 +26,7 @@
 
   <!-- Three Columns -->
   <main class="columns">
-    <!-- Left: AI Summary (40%) -->
+    <!-- Left: AI Daily Summary -->
     <section class="col col-left" id="colLeft">
       <div class="col-head">
         <span class="col-head-icon">✨</span>
@@ -36,15 +36,19 @@
         <div class="empty-hint">加载中…</div>
       </div>
       <div class="col-actions" id="summaryActions" style="display:none">
-        <button id="btnGenSummary" class="btn-primary">生成总结</button>
+        <button id="btnGenSummary" class="btn-primary">生成日终总结</button>
       </div>
     </section>
 
-    <!-- Center: Activity Timeline (35%) -->
+    <!-- Center: Activity Timeline -->
     <section class="col col-center" id="colCenter">
       <div class="col-head">
         <span class="col-head-icon">🕐</span>
         <h2>活动</h2>
+        <div class="toggle-group">
+          <button id="btnSnapshot" class="toggle-btn">快照</button>
+          <button id="btnAll" class="toggle-btn active">全部</button>
+        </div>
         <span class="badge" id="eventCount"></span>
       </div>
       <div class="col-scroll" id="timelineContent">
@@ -52,15 +56,20 @@
       </div>
     </section>
 
-    <!-- Right: Stats + Insights (25%) -->
+    <!-- Right: Overview + Insights -->
     <section class="col col-right" id="colRight">
       <div class="col-head">
         <span class="col-head-icon">📊</span>
         <h2>概览</h2>
       </div>
       <div class="col-scroll">
+        <!-- AI overview text -->
+        <div class="overview-text" id="overviewText"></div>
+        <!-- Clickable stat cards -->
         <div id="statsGrid"></div>
-        <div id="notificationSources"></div>
+        <!-- Card detail popover -->
+        <div class="card-detail" id="cardDetail" style="display:none"></div>
+        <!-- Insights -->
         <div class="section-divider"></div>
         <div class="section-label">💡 洞察</div>
         <div id="insightsList"></div>

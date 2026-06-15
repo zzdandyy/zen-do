@@ -10,6 +10,7 @@ from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
+from ai.client import call_llm, FAST_MODEL
 from ai.insights import generate_insights
 from ai.summarizer import (
     generate_daily_summary,
@@ -259,9 +260,18 @@ async def ping():
 
 
 @app.get("/events/{user_id}")
-async def get_events(user_id: str, limit: int = 100, before: str | None = None):
-    rows = await store.query(user_id, limit=limit, before=before)
-    return {"events": rows}
+async def get_events(user_id: str, limit: int = 50, cursor: str | None = None):
+    """Get events with cursor-based pagination.
+
+    cursor: ISO timestamp of the last event from previous page.
+    Returns next_cursor=null when no more events.
+    """
+    rows = await store.query(user_id, limit=limit + 1, before=cursor)
+    has_more = len(rows) > limit
+    if has_more:
+        rows = rows[:limit]
+    next_cursor = rows[-1]["timestamp"] if has_more else None
+    return {"events": rows, "next_cursor": next_cursor}
 
 
 @app.get("/stats/{user_id}")
@@ -344,6 +354,98 @@ async def get_stats(
         result["insights"] = insights
 
     return result
+
+
+@app.get("/overview/{user_id}")
+async def get_overview(user_id: str, date: str | None = None):
+    """Get AI-generated daily overview with structured stat cards.
+
+    Returns a short AI overview text + clickable stat cards with comparisons.
+    Falls back to cards-only if AI key is not configured.
+    """
+    now = datetime.now(timezone.utc)
+    zone = timezone(timedelta(hours=8))
+    local_now = now.astimezone(zone)
+    target_date = date or local_now.strftime("%Y-%m-%d")
+    yest_date = (datetime.fromisoformat(target_date) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    day_start = f"{target_date}T00:00:00+08:00"
+    day_end = f"{target_date}T23:59:59+08:00"
+    yest_start = f"{yest_date}T00:00:00+08:00"
+    yest_end = f"{yest_date}T23:59:59+08:00"
+
+    events = await store.query_range(user_id, start=day_start, end=day_end, limit=2000)
+    stats = compute_stats(events)
+    yest_events = await store.query_range(user_id, start=yest_start, end=yest_end, limit=2000)
+    yest_stats = compute_stats(yest_events)
+
+    # Build structured cards
+    def _cmp(key: str):
+        v = stats.get(key)
+        yv = yest_stats.get(key)
+        trend = None
+        compare = None
+        if v is not None and yv is not None and yv != 0:
+            pct = (v - yv) / yv * 100
+            trend = "up" if pct > 0 else "down" if pct < 0 else None
+            compare = f"{'+' if pct > 0 else ''}{pct:.0f}%"
+        return compare, trend
+
+    def _card(key: str, icon: str, label: str, value, unit: str) -> dict:
+        compare, trend = _cmp(key)
+        card = {"key": key, "icon": icon, "label": label, "value": value, "unit": unit}
+        if compare:
+            card["compare"] = compare
+            card["trend"] = trend
+        return card
+
+    cards = [
+        _card("steps", "👟", "步数", stats.get("steps", 0) or 0, "步"),
+        _card("coding_minutes", "💻", "编码", _fmt_min(stats.get("coding_minutes", 0)), ""),
+        _card("total_spent", "💰", "消费", int(stats.get("total_spent", 0) or 0), "元"),
+        _card("screen_minutes", "📱", "屏幕", _fmt_min(stats.get("screen_minutes", 0)), ""),
+        _card("notification_count", "🔔", "通知", stats.get("notification_count", 0) or 0, "条"),
+        _card("sleep_hours", "🛌", "睡眠", round(stats.get("sleep_hours", 0) or 0, 1), "小时"),
+    ]
+
+    # AI overview text
+    overview_text = None
+    try:
+        stats_lines = [
+            f"步数: {stats.get('steps', 0)} 步",
+            f"编码: {stats.get('coding_minutes', 0):.0f} 分钟",
+            f"消费: ¥{stats.get('total_spent', 0):.0f}",
+            f"屏幕时间: {stats.get('screen_minutes', 0):.0f} 分钟",
+            f"通知: {stats.get('notification_count', 0)} 条",
+            f"睡眠: {stats.get('sleep_hours', 0):.1f} 小时",
+        ]
+        yest_lines = [
+            f"步数: {yest_stats.get('steps', 0)} 步",
+            f"编码: {yest_stats.get('coding_minutes', 0):.0f} 分钟",
+            f"消费: ¥{yest_stats.get('total_spent', 0):.0f}",
+            f"屏幕时间: {yest_stats.get('screen_minutes', 0):.0f} 分钟",
+            f"通知: {yest_stats.get('notification_count', 0)} 条",
+            f"睡眠: {yest_stats.get('sleep_hours', 0):.1f} 小时",
+        ]
+        prompt = (
+            f"你是一个个人数据助手。根据今天({target_date})和昨天({yest_date})的统计数据，用2-3句话总结今天的概况。"
+            f"温暖、简洁、有人情味。用中文。\n\n"
+            f"今天:\n" + "\n".join(stats_lines) + "\n\n"
+            f"昨天:\n" + "\n".join(yest_lines)
+        )
+        overview_text = await call_llm(prompt, model=FAST_MODEL, max_tokens=256)
+    except Exception as e:
+        logger.warning(f"Overview AI generation failed: {e}")
+
+    return {"date": target_date, "text": overview_text, "cards": cards}
+
+
+def _fmt_min(m: float) -> str:
+    if not m or m <= 0:
+        return "—"
+    if m >= 60:
+        return f"{m/60:.1f}h"
+    return f"{m:.0f}m"
 
 
 @app.post("/summary/{user_id}/{date}")

@@ -6,7 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -16,20 +16,46 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zendo.app.ui.theme.*
+import com.zendo.app.viewmodel.MainViewModel
 
 @Composable
 fun SummaryScreen(
-    summaryMarkdown: String?,
-    loading: Boolean = false,
-    onGenerate: () -> Unit = {},
+    viewModel: MainViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val summary by viewModel.summaryMarkdown.collectAsState()
+    val loading by viewModel.summaryLoading.collectAsState()
+    val period by viewModel.summaryPeriod.collectAsState()
+
+    LaunchedEffect(Unit) {
+        if (summary == null) viewModel.loadSummary()
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
     ) {
+        // Period toggle
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            listOf("day" to "日", "week" to "周", "month" to "月").forEach { (key, label) ->
+                FilterChip(
+                    selected = period == key,
+                    onClick = { viewModel.setSummaryPeriod(key) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Elevated,
+                        selectedLabelColor = Amber,
+                    ),
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+        }
+
         // Header
         Row(
             modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -37,63 +63,46 @@ fun SummaryScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "AI 每日总结",
+                text = when (period) {
+                    "day" -> "✨ AI 每日总结"
+                    "week" -> "📊 AI 周报"
+                    "month" -> "📈 AI 月报"
+                    else -> "AI 总结"
+                },
                 style = MaterialTheme.typography.headlineSmall,
                 color = TextPrimary,
             )
-            TextButton(onClick = onGenerate, enabled = !loading) {
+            TextButton(onClick = { viewModel.generateSummary() }, enabled = !loading) {
                 Text(if (loading) "生成中..." else "生成总结")
             }
         }
 
         if (loading) {
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
+            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = AiPurple)
             }
-        } else if (summaryMarkdown.isNullOrBlank()) {
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
+        } else if (summary.isNullOrBlank()) {
+            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        Icons.Default.AutoAwesome,
-                        null,
-                        tint = AiPurple,
-                        modifier = Modifier.size(48.dp),
-                    )
+                    Icon(Icons.Default.AutoAwesome, null, tint = AiPurple, modifier = Modifier.size(48.dp))
                     Spacer(Modifier.height(12.dp))
-                    Text(
-                        "暂无总结",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                    )
+                    Text("暂无总结", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        "每日总结会在凌晨自动生成，或点击上方按钮立即生成",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
-                    )
+                    Text("每日总结会在凌晨自动生成，或点击上方按钮立即生成", style = MaterialTheme.typography.bodySmall, color = TextMuted)
                 }
             }
         } else {
-            renderMarkdown(summaryMarkdown)
+            renderMarkdown(summary!!)
         }
     }
 }
 
 @Composable
 private fun renderMarkdown(md: String) {
-    // Split into sections by ## headers
     val sections = md.split(Regex("(?=^## )", RegexOption.MULTILINE))
-
     sections.forEach { section ->
         val trimmed = section.trim()
         if (trimmed.isBlank()) return@forEach
-
         val lines = trimmed.lines()
         val headerLine = lines.first()
         val contentLines = lines.drop(1)
@@ -117,7 +126,6 @@ private fun renderMarkdown(md: String) {
         val content = contentLines.joinToString("\n").trim()
         if (content.isNotBlank()) {
             val annotated = buildAnnotatedString {
-                // Simple markdown: **bold**, - item
                 val boldPattern = Regex("\\*\\*(.+?)\\*\\*")
                 var lastEnd = 0
                 boldPattern.findAll(content).forEach { match ->
@@ -127,9 +135,7 @@ private fun renderMarkdown(md: String) {
                     }
                     lastEnd = match.range.last + 1
                 }
-                if (lastEnd < content.length) {
-                    append(content.substring(lastEnd))
-                }
+                if (lastEnd < content.length) append(content.substring(lastEnd))
             }
 
             Card(

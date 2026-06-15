@@ -4,6 +4,7 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
@@ -26,6 +27,7 @@ data class BottomNavTab(val route: String, val label: String, val icon: ImageVec
 
 val tabs = listOf(
     BottomNavTab("home", "今日", Icons.Default.Home),
+    BottomNavTab("activity", "活动", Icons.Default.List),
     BottomNavTab("summary", "总结", Icons.Default.Star),
     BottomNavTab("settings", "设置", Icons.Default.Settings),
 )
@@ -83,19 +85,17 @@ fun NavGraph(viewModel: MainViewModel) {
         ) {
             composable("home") {
                 HomeScreen(
-                    stats = viewModel.homeStats,
+                    overviewText = viewModel.overviewText,
+                    overviewCards = viewModel.overviewCards,
                     insights = viewModel.insights,
-                    aiSummary = viewModel.aiSummary,
-                    events = viewModel.homeEvents,
                     onRefresh = { viewModel.loadHome() },
                 )
             }
+            composable("activity") {
+                TimelineScreen(viewModel = viewModel)
+            }
             composable("summary") {
-                SummaryScreen(
-                    summaryMarkdown = viewModel.summaryMarkdown.collectAsState().value,
-                    loading = viewModel.summaryLoading.collectAsState().value,
-                    onGenerate = { viewModel.generateSummary() },
-                )
+                SummaryScreen(viewModel = viewModel)
             }
             composable("settings") {
                 SettingsScreen(onBack = { navController.popBackStack() })

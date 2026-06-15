@@ -229,21 +229,100 @@ body {
 }
 .btn-primary:hover { opacity: 0.9; transform: translateY(-1px); }
 
-.btn-ghost {
-  width: 100%;
-  padding: 8px 16px;
-  border: 1px solid var(--border-subtle);
+/* ─── Toggle Group ──────────────────────────── */
+
+.toggle-group {
+  display: flex;
+  background: var(--bg-elevated);
   border-radius: var(--radius-sm);
+  overflow: hidden;
+  margin-left: auto;
+  margin-right: 8px;
+}
+
+.toggle-btn {
+  padding: 3px 10px;
+  border: none;
   background: transparent;
-  color: var(--text-secondary);
-  font-size: 13px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
   transition: all var(--transition);
   font-family: inherit;
+  border-radius: var(--radius-sm);
 }
-.btn-ghost:hover {
+.toggle-btn.active {
   background: var(--bg-card);
   color: var(--text-primary);
+  box-shadow: var(--shadow-md);
+}
+.toggle-btn:hover:not(.active) {
+  color: var(--text-secondary);
+}
+
+/* ─── Overview Text ─────────────────────────── */
+
+.overview-text {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--purple);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.7;
+}
+
+/* ─── Card Detail ───────────────────────────── */
+
+.card-detail {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  margin-bottom: 8px;
+  animation: cardEnter 200ms ease-out;
+}
+
+.card-detail-header {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.card-detail-value {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.card-detail-compare {
+  font-size: 12px;
+  margin-top: 4px;
+}
+.card-detail-compare.up { color: var(--green); }
+.card-detail-compare.down { color: var(--orange); }
+
+/* ─── Stat Card Clickable ───────────────────── */
+
+.stat-card.clickable {
+  cursor: pointer;
+}
+.stat-card.clickable:hover {
+  box-shadow: var(--shadow-lg);
+  transform: translateY(-2px);
+}
+
+/* ─── Load More ─────────────────────────────── */
+
+.load-more {
+  text-align: center;
+  padding: 16px;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 /* ─── Stats Grid ────────────────────────────── */
