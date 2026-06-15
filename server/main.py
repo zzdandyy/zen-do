@@ -218,28 +218,28 @@ async def get_overview(user_id: str, date: str | None = None):
 
     # 1. Try cache (from pipeline-generated daily summary)
     cached = await summary_cache.get(user_id, "daily", target_date)
-    if cached:
-        yest_stats = cached.get("stats", {})  # stats already includes comparison
+    if cached and cached.get("stats") and any(v for v in cached["stats"].values() if v):
+        yest_stats = cached.get("yest_stats")
         return {
             "date": target_date,
             "text": cached.get("overview"),
-            "cards": _build_overview_cards(cached.get("stats", {}), yest_stats),
+            "cards": _build_overview_cards(cached["stats"], yest_stats),
         }
 
     # 2. Try stored daily summary event (for past days, old schema)
-    daily_events = await store.query(user_id, limit=5, event_type="ai.summary.daily")
+    daily_events = await store.query(user_id, limit=10, event_type="ai.summary.daily")
     for e in daily_events:
         raw = e.get("raw_data", "{}")
         if isinstance(raw, str):
             try: raw = json.loads(raw)
             except Exception: continue
-        if raw.get("date") == target_date:
-            stats = raw.get("stats", {})
-            yest = raw.get("yest_stats")
+        if raw.get("date") == target_date and raw.get("stats") and any(
+            v for v in raw.get("stats", {}).values() if v
+        ):
             return {
                 "date": target_date,
                 "text": raw.get("overview"),
-                "cards": _build_overview_cards(stats, yest),
+                "cards": _build_overview_cards(raw["stats"], raw.get("yest_stats")),
             }
 
     # 3. Fallback: compute stats, no AI text

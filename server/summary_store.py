@@ -40,6 +40,11 @@ class SummaryCache:
                 except (json.JSONDecodeError, TypeError):
                     continue
             if raw.get("date") == date:
+                # Only accept pipeline-generated events (have period + summary/overview)
+                if raw.get("period") not in ("daily", "weekly", "monthly", "interval"):
+                    continue
+                if not raw.get("summary") and not raw.get("overview"):
+                    continue
                 self._set_hot(key, raw)
                 return raw
 
