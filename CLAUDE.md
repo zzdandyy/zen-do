@@ -47,7 +47,7 @@ cd android && ./gradlew assembleDebug  # Build Android APK alone
 - `server/hub.py` — WebSocket device pair connection hub
 - `server/store.py` — SQLite event store (WAL mode, aiosqlite)
 - `server/scheduler.py` — Cron scheduler (every_interval + every_day)
-- `server/stats.py` — Event aggregation: steps, coding, spending, screen, sleep (sliding window), top apps
+- `server/stats.py` — Event aggregation: steps, coding, spending, screen, top apps. Sleep detection moved to daily AI overview
 - `server/preprocessor.py` — Noise filter (5-min bucket dedup for 10 event types), stats computation
 - `server/pipeline.py` — Daily/weekly/monthly AI summary generation
 - `server/ai/hourly.py` — Hourly AI stats: event→text formatting (`_format_event()` handles 40+ event types), LLM call, JSON output
@@ -96,12 +96,19 @@ Device WS → hub.connect() → receive loop:
 
 Three-layer AI pipeline:
   every hour :01 → _hourly_job() → generate_hourly_stats()
-    Raw events → noise filter → AI call (PRO) → ai.stats.hourly
+    Raw events → noise filter → 1 AI call → ai.stats.hourly
+    LLM outputs: narrative, patterns, consumption_items (extracted from notifications)
+    Python computes: hourly/cumulative stats, git commits, browser visits, notification grading
     Includes previous 1-2 hourly blocks as context (sliding window)
 
-  daily 00:01 (chained from 23:00 hourly job) → _daily_job()
-    Reads 24 ai.stats.hourly blocks → AI call (PRO) → ai.summary.daily
-    Output: {overview, insights, summary, stats}
+  daily 12:05 & 00:01 → _daily_job()
+    Reads all ai.stats.hourly blocks + raw event timeline
+    Two concurrent AI calls:
+      1. call_llm() → pure Markdown narrative (DAILY_SUMMARY_PROMPT)
+      2. call_llm_json() → structured {overview, insights, sleep_periods} (DAILY_OVERVIEW_PROMPT)
+    Noon generates preliminary; midnight overwrites with complete day
+    Sleep detection: daily overview LLM identifies sleep/nap from event timeline
+    Output: {overview, insights, summary, stats, sleep_periods}
 
   weekly 0:05 (Monday-gated) → _weekly_job()
     Reads daily summaries → AI call → ai.summary.weekly
@@ -267,10 +274,11 @@ make deploy
 
 **Scheduler timezone:** All `every_day(hour=...)` calls use Beijing time (UTC+8). Before 2026-06-16 the scheduler used UTC `datetime.now()`, causing daily/weekly/monthly to fire 8 hours late.
 
-**Sleep detection debugging:**
-- `compute_stats()` is pure Python — no LLM needed, just call it with event list
-- Sleep/nap gaps need both `idle_start` and `active_start` in the query window. The sleep window extends 18h backward + 3h forward to catch both boundaries.
-- Lock screen creates a race condition: `desktop.app.foreground` events within 30s of lock are stale readings, not real activity. `_desktop_active_between()` ignores the first 30s of any idle gap.
+**Sleep detection:**
+- Sleep/nap detection is done by the daily overview LLM, not `compute_stats()`
+- LLM identifies sleep from the raw event timeline: screen on/off, lock/unlock, steps, ambient light, desktop activity
+- Overview endpoint reads sleep from daily summary cache; if no cache, shows 0
+- Hourly compute_stats still computes sleep as context data, but it's not authoritative for the UI
 
 ## Deployment
 
@@ -326,12 +334,13 @@ Read daily summary text. Single AI call each, JSON output `{overview, insights, 
 
 ## Key Design Decisions
 
-- Three-layer AI pipeline: hourly (raw events → structured JSON) → daily (hourly blocks + raw event timeline → Markdown + JSON) → weekly/monthly (daily text → trend report)
+- Three-layer AI pipeline: hourly (raw events → structured JSON + consumption) → daily (hourly blocks + raw event timeline → Markdown + JSON + sleep) → weekly/monthly (daily text → trend report)
 - All times Beijing time (UTC+8)
-- Sleep detection: sliding window over screen/lock gaps. >120min = sleep, 10-120min = nap. Desktop activity vetoes unless within 30s of lock boundary (stale poll race condition).
-- Daily summary is now two separate AI calls: pure Markdown for narrative quality, JSON for structured overview/insights
+- Sleep detection: daily overview LLM identifies sleep/nap from raw event timeline (screen, lock, steps, light, desktop activity). 30min minimum for nap, 4h minimum for sleep.
+- Consumption extraction: hourly LLM extracts from notification text. No more regex pre-extraction or flash LLM call.
+- Daily summary: two concurrent AI calls — pure Markdown narrative + structured overview JSON. Generated twice: 12:05 noon (preliminary) and 00:01 midnight (final, overwrites noon).
 - Hourly job generates for the PREVIOUS hour (`target_hour = (now.hour - 1) % 24`) with 5s buffer
-- Scheduler uses Beijing time; daily runs at 00:01 BJ, weekly at 00:05 BJ (Monday-gated), monthly at 00:10 BJ (1st-gated)
+- Scheduler uses Beijing time; daily runs at 00:01 & 12:05 BJ, weekly at 00:05 BJ (Monday-gated), monthly at 00:10 BJ (1st-gated)
 
 ## Config
 

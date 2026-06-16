@@ -35,16 +35,16 @@ Android App ──── WSS ──── Cloud Server ──── WSS ──�
 
 ### 🤖 AI Analysis — Three-Layer Pipeline
 
-Layer 1: **Hourly Stats** — Every hour at :01, raw events → noise filter → DeepSeek AI → structured JSON (`ai.stats.hourly`). Each block contains: narrative, hourly/cumulative stats, top apps, git commits, important notifications, browser visits, consumption items, patterns. Previous 1-2 hourly blocks included as context (sliding window).
+Layer 1: **Hourly Stats** — Every hour at :01, raw events → noise filter → 1 AI call → structured JSON (`ai.stats.hourly`). LLM extracts consumption items from notifications and produces narrative + patterns. Python computes hourly/cumulative stats, git commits, browser visits, notification grading. Previous 1-2 hourly blocks included as context.
 
-Layer 2: **Daily Summary** — At 00:01 (chained from the 23:00 hourly job), reads 24 `ai.stats.hourly` blocks → AI → daily report with overview, insights, summary, and aggregated stats (`ai.summary.daily`).
+Layer 2: **Daily Summary** — At 12:05 noon (preliminary) and 00:01 midnight (final), reads all `ai.stats.hourly` blocks + raw event timeline → two concurrent AI calls: pure Markdown narrative + structured JSON with overview, insights, and LLM-detected sleep periods (`ai.summary.daily`).
 
 Layer 3: **Weekly / Monthly** — Monday 00:05 and 1st 00:10, read daily summaries → AI → trend reports (`ai.summary.weekly`, `ai.summary.monthly`).
 
 | Event Type | Frequency | Content |
 |-----------|-----------|---------|
 | `ai.stats.hourly` | Every hour :01 | Narrative + stats + git/notifications/consumption/patterns |
-| `ai.summary.daily` | 00:01 daily | Overview + insights[] + summary (Markdown) + stats{} |
+| `ai.summary.daily` | 12:05 + 00:01 daily | Overview + insights[] + summary (Markdown) + stats{} + sleep_periods[] |
 | `ai.summary.weekly` | Monday 00:05 | Weekly trends, highlights, comparisons |
 | `ai.summary.monthly` | 1st 00:10 | Monthly aggregation from weekly summaries |
 | `ai.parsed` | Real-time | Voice/text → todos, consumptions, notes, commands |
@@ -76,7 +76,7 @@ zendo/
 │   ├── scheduler.py           Cron scheduler (every_interval + every_day)
 │   ├── pipeline.py            Daily/weekly/monthly AI summary generation
 │   ├── preprocessor.py        Noise filter (5-min bucket dedup, 10 event types)
-│   ├── stats.py               Event aggregation (sliding-window sleep detection)
+│   ├── stats.py               Event aggregation (steps, coding, spending, screen)
 │   ├── summary_store.py       LRU cache for AI summaries with DB fallback
 │   └── ai/
 │       ├── client.py          DeepSeek LLM client (Anthropic-compatible API)
