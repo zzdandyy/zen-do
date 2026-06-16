@@ -62,6 +62,7 @@ def compute_stats(events: list[dict], prev_step_raw: int = 0) -> dict:
 
     # Intermediate accumulators
     foreground_apps: dict[str, int] = defaultdict(int)  # package_name → seconds
+    last_fg_ts: str = ""  # cap foreground duration at actual event gap
     file_edit_count = 0
     file_edit_times: list[datetime] = []
     desktop_active_times: list[datetime] = []  # desktop activity = user is awake
@@ -124,8 +125,20 @@ def compute_stats(events: list[dict], prev_step_raw: int = 0) -> dict:
             dur = raw.get("previous_duration_s", 0)
             pkg = raw.get("package_name", "") or raw.get("previous_package", "")
             if isinstance(dur, (int, float)) and dur > 0:
+                # Cap at actual gap since last foreground event (prevents
+                # UsageStats from counting screen-off time as foreground)
+                if last_fg_ts and ts:
+                    try:
+                        prev_t = datetime.fromisoformat(last_fg_ts.replace("Z", "+00:00"))
+                        this_t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                        gap_s = (this_t - prev_t).total_seconds()
+                        if gap_s > 0 and dur > gap_s:
+                            dur = gap_s
+                    except (ValueError, TypeError):
+                        pass
                 stats["screen_minutes"] += dur / 60
                 foreground_apps[pkg] += int(dur)
+                last_fg_ts = ts
 
         # ── Notifications ──
         elif event_type == "android.notification.posted":
@@ -243,6 +256,9 @@ def compute_stats(events: list[dict], prev_step_raw: int = 0) -> dict:
             pass
 
     # ── Post-processing ──
+
+    # Merge desktop time into screen time (screen = phone + desktop)
+    stats["screen_minutes"] += stats["desktop_minutes"]
 
     # Battery
     if battery_levels:
