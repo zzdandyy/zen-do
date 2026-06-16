@@ -161,11 +161,12 @@ HOURLY_SYSTEM_PROMPT = """你是用户的私人数据助理，像 Apple Health �
 
 ## 归纳原则
 
-1. 提炼节奏，不罗列细节
-  - 好："上午专注编码，提交了 5 个版本"
+1. 先读时间线，再归纳节奏
+  - 活动的先后顺序很重要。步数可能是集中通勤，也可能是分散走动
+  - 好："八点多出门，走了七百多步到公司，路上用网易云听歌"
+  - 差："一边听音乐一边移动，步数增加七百余步"
+  - 好："到工位后开始写代码，提交了 4 个版本"
   - 差："打开了 VS Code，又看了微信，然后切回 VS Code"
-  - 好："通勤路上听音乐，偶尔刷一下社交动态"
-  - 差："打开了网易云，又刷了豆瓣，又切回网易云"
 
 2. 客观陈述，不评判不脑补
   - 好："屏幕持续亮着但无明显操作"
@@ -261,13 +262,19 @@ def _build_grouped_prompt(
     """Build the new grouped-dimension prompt for hourly AI analysis."""
 
     parts = []
-    parts.append(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
     parts.append(f"时间窗口: {date_str} {hour:02d}:00-{hour:02d}:59 (北京时间)")
-    parts.append(f"事件: {event_count} 条 (过滤噪声 {noise_count} 条)")
+    parts.append(f"事件: {event_count} 条")
     parts.append("")
 
-    # ── Known data table ──
-    parts.append("## 已知数据 (精确，Python 已计算)")
+    # ── Raw event timeline FIRST (AI should read this for sequence) ──
+    events_text = _format_events_for_prompt(events)
+    if events_text:
+        parts.append("## 事件时间线 (按时间排序)")
+        parts.append(events_text)
+        parts.append("")
+
+    # ── Known data table (for numeric confirmation) ──
+    parts.append("## 数值汇总 (精确，用于核对)")
     parts.append(f"| 指标 | 本小时 | 今日累计 |")
     parts.append(f"|------|--------|----------|")
     parts.append(f"| 步数 | +{hourly_stats['steps_delta']} | {cumulative['steps']} |")
@@ -336,13 +343,7 @@ def _build_grouped_prompt(
         parts.append(f"  上小时累计: {json.dumps(prev.get('cumulative', {}), ensure_ascii=False)}")
         parts.append("")
 
-    # ── Raw events (for verification) ──
-    events_text = _format_events_for_prompt(events)
-    parts.append("## 📋 原始事件 (精简时间线)")
-    parts.append(events_text)
-    parts.append("")
-
-    parts.append("请生成本小时的结构化统计 JSON (只输出 narrative + patterns)。")
+    parts.append("请基于事件时间线理解活动顺序，用数值汇总核对，生成本小时的 JSON (只输出 narrative + patterns)。")
 
     return "\n".join(parts)
 
