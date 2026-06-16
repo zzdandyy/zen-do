@@ -25,13 +25,26 @@ DB = "/var/lib/docker/volumes/zen-do-data/_data/zendo.db"
 
 
 async def _compute_sleep_stats(store, config, window_start: str, window_end: str) -> dict:
-    """Compute sleep stats from extended window (18h back from window_start)."""
+    """Compute sleep stats and prev_step_raw from extended window (18h back from window_start)."""
     ws = dt.fromisoformat(window_start.replace("Z", "+00:00"))
     sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
     events = await store.query_range(config.user_id, start=sleep_start, end=window_end, limit=5000)
-    if events:
-        return compute_stats(events)
-    return {"sleep_hours": 0.0, "nap_hours": 0.0, "idle_segments": []}
+    # Extract last raw step reading before window_start for cross-boundary correction
+    prev_step_raw = 0
+    for e in sorted(events, key=lambda e: e.get("timestamp", "")):
+        if e.get("event_type") == "android.sensor.steps" and e.get("timestamp", "") < window_start:
+            try:
+                raw = e.get("raw_data", "{}")
+                if isinstance(raw, str):
+                    raw = json.loads(raw)
+                s = raw.get("cumulative_steps", 0)
+                if isinstance(s, (int, float)):
+                    prev_step_raw = int(s)
+            except Exception:
+                pass
+    result = compute_stats(events)
+    result["prev_step_raw"] = prev_step_raw
+    return result
 
 
 async def gen_hour(date_str: str, hour: int, store: EventStore,

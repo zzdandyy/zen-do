@@ -25,8 +25,12 @@ def _local_hour(ts: str) -> int:
         return -1
 
 
-def compute_stats(events: list[dict]) -> dict:
+def compute_stats(events: list[dict], prev_step_raw: int = 0) -> dict:
     """Compute aggregated stats from a list of events.
+
+    prev_step_raw: last raw cumulative step reading before this window.
+      If this window has only one step reading, uses prev_step_raw as floor
+      so cross-boundary steps aren't lost.
 
     Returns a dict with keys:
       steps, coding_minutes, git_commits, total_spent, screen_minutes,
@@ -298,6 +302,9 @@ def compute_stats(events: list[dict]) -> dict:
     # Steps: use delta (max - min) since step counter is cumulative since boot
     if step_min is not None and step_max > step_min:
         stats["steps"] = step_max - step_min
+    elif step_min is not None and prev_step_raw and step_max > prev_step_raw:
+        # Single reading this hour — use previous hour's last reading as floor
+        stats["steps"] = step_max - prev_step_raw
 
     # Fallback: estimate coding time from file edits when no foreground data
     if stats["coding_minutes"] == 0 and file_edit_count > 0:

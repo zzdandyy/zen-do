@@ -113,6 +113,21 @@ async def _hourly_job():
     sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
     sleep_events = await store.query_range(config.user_id, start=sleep_start, end=end_utc, limit=5000)
     sleep_stats = compute_stats(sleep_events) if sleep_events else None
+    # Extract last raw step reading before this hour for cross-boundary correction
+    if sleep_stats and sleep_events:
+        prev_step_raw = 0
+        for e in sorted(sleep_events, key=lambda e: e.get("timestamp", "")):
+            if e.get("event_type") == "android.sensor.steps" and e.get("timestamp", "") < start_utc:
+                try:
+                    raw = e.get("raw_data", "{}")
+                    if isinstance(raw, str):
+                        raw = json.loads(raw)
+                    s = raw.get("cumulative_steps", 0)
+                    if isinstance(s, (int, float)):
+                        prev_step_raw = int(s)
+                except Exception:
+                    pass
+        sleep_stats["prev_step_raw"] = prev_step_raw
 
     result = await generate_hourly_stats(
         events=signal,

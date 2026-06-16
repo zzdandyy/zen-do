@@ -766,7 +766,8 @@ async def generate_hourly_stats(
     important_notifications, notification_stats = _build_notification_stats(events)
 
     # Phase 3: Compute exact stats in Python
-    raw_stats = compute_stats(events)
+    prev_step_raw = sleep_stats.get("prev_step_raw", 0) if sleep_stats else 0
+    raw_stats = compute_stats(events, prev_step_raw=prev_step_raw)
     # Override total_spent with Phase 1 consumption extraction
     raw_stats["total_spent"] = sum(c.get("amount", 0) for c in consumption_confirmed)
     # Override sleep stats from extended window (cross-midnight detection)
