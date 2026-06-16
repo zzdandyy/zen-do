@@ -795,7 +795,7 @@ async def generate_hourly_stats(
         "notification_count": prev_cumulative.get("notification_count", 0) + hourly_stats["notification_count"],
         "total_spent": round(prev_cumulative.get("total_spent", 0.0) + hourly_stats["spent"], 2),
         "screen_minutes": prev_cumulative.get("screen_minutes", 0) + hourly_stats["screen_minutes"],
-        "rest_minutes": prev_cumulative.get("rest_minutes", 0) + hourly_stats["rest_minutes"],
+        "rest_minutes": max(prev_cumulative.get("rest_minutes", 0), hourly_stats["rest_minutes"]),
     }
 
     # Extract git commits and browser visits directly from events (not LLM)
