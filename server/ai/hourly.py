@@ -852,7 +852,7 @@ async def generate_hourly_stats(
         browser_visits=browser_visits,                       # Phase 3: Python extracted
         consumption_items=consumption_confirmed,              # Phase 1: Python extracted
         patterns=result.get("patterns", []),
-        raw_stats=compute_stats(events),
+        raw_stats=raw_stats,                                    # with sleep/total_spent overrides above
     )
 
 
