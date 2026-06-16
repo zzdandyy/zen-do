@@ -60,6 +60,7 @@ def compute_stats(events: list[dict]) -> dict:
     foreground_apps: dict[str, int] = defaultdict(int)  # package_name → seconds
     file_edit_count = 0
     file_edit_times: list[datetime] = []
+    desktop_active_times: list[datetime] = []  # desktop activity = user is awake
     browser_urls: dict[str, int] = defaultdict(int)       # domain → seconds
     activity_counts: dict[str, int] = defaultdict(int)
     notification_by_app: dict[str, int] = defaultdict(int)
@@ -170,9 +171,19 @@ def compute_stats(events: list[dict]) -> dict:
                 stats["desktop_minutes"] += dur / 60
                 if any(ca in app for ca in last_coding_apps):
                     stats["coding_minutes"] += dur / 60
+            if ts:
+                try:
+                    desktop_active_times.append(datetime.fromisoformat(ts.replace("Z", "+00:00")))
+                except (ValueError, TypeError):
+                    pass
 
         elif event_type in ("desktop.git.commit", "desktop.git.merge"):
             stats["git_commits"] += 1
+            if ts:
+                try:
+                    desktop_active_times.append(datetime.fromisoformat(ts.replace("Z", "+00:00")))
+                except (ValueError, TypeError):
+                    pass
 
         # ── File edits (fallback for coding time) ──
         elif event_type == "desktop.file.edit":
@@ -181,6 +192,7 @@ def compute_stats(events: list[dict]) -> dict:
                 try:
                     t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
                     file_edit_times.append(t)
+                    desktop_active_times.append(t)
                 except (ValueError, TypeError):
                     pass
 
@@ -236,7 +248,8 @@ def compute_stats(events: list[dict]) -> dict:
         stats["avg_battery_temp"] = round(sum(battery_temps) / len(battery_temps), 1)
 
     # Sleep & nap: sliding window detection (no hardcoded hour ranges)
-    sleep_hours, nap_hours, idle_segments = _detect_idle_periods(idle_boundaries, ambient_readings, step_readings)
+    sleep_hours, nap_hours, idle_segments = _detect_idle_periods(
+        idle_boundaries, ambient_readings, step_readings, desktop_active_times)
     stats["sleep_hours"] = sleep_hours
     stats["nap_hours"] = nap_hours
     stats["idle_segments"] = idle_segments
@@ -317,18 +330,20 @@ def _detect_idle_periods(
     idle_boundaries: list[dict],
     ambient_readings: list[dict],
     step_readings: list[dict],
+    desktop_active_times: list[datetime] | None = None,
 ) -> tuple[float, float, list[dict]]:
     """Detect sleep and nap periods from idle→active gaps. No hardcoded hour ranges.
 
     Uses sliding window: any gap between idle_start (screen_off / system.lock) and
     active_start (screen_on / unlock) is evaluated regardless of time of day.
 
+    Desktop activity (foreground, file.edit, git.commit) during a gap vetoes
+    sleep/nap classification — phone screen off but typing at desk = working.
+
     Classification:
       - > 120 min  → sleep
       - 10-120 min → nap
       - < 10 min   → ignore (quick glance, accidental press)
-
-    Ambient light and steps are used as supporting evidence for confidence.
     """
     if not idle_boundaries:
         return 0.0, 0.0, []
@@ -346,6 +361,15 @@ def _detect_idle_periods(
             except (ValueError, TypeError):
                 pass
         return sum(readings) / len(readings) if readings else None
+
+    # Check for desktop activity during a gap (phone off but typing = awake)
+    def _desktop_active_between(start_dt: datetime, end_dt: datetime) -> bool:
+        if not desktop_active_times:
+            return False
+        for dt in desktop_active_times:
+            if start_dt <= dt <= end_dt:
+                return True
+        return False
 
     # Build lookup for step delta during gaps
     def _steps_changed(start_dt: datetime, end_dt: datetime) -> bool:
@@ -397,6 +421,11 @@ def _detect_idle_periods(
         if gap_minutes < 10:
             i += 1
             continue  # quick glance, not real rest
+
+        # Desktop activity during gap = user is working, not sleeping
+        if _desktop_active_between(start_dt, end_dt):
+            i += 1
+            continue
 
         # Supporting evidence
         avg_light = _avg_light_between(start_dt, end_dt)
