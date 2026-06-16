@@ -70,6 +70,8 @@ def compute_stats(events: list[dict]) -> dict:
     idle_boundaries: list[dict] = []  # {ts, type: "idle_start"|"active_start", source}
     ambient_readings: list[dict] = []  # {ts, light_lux}
     step_readings: list[dict] = []  # {ts, steps}
+    step_min: int | None = None
+    step_max: int = 0
 
     prev_wifi_ssid: str | None = None
     wifi_disconnect_time: str | None = None
@@ -96,9 +98,12 @@ def compute_stats(events: list[dict]) -> dict:
         if event_type == "android.sensor.steps":
             s = raw.get("cumulative_steps", 0)
             if isinstance(s, (int, float)):
-                step_readings.append({"ts": ts, "steps": int(s)})
-                if s > stats["steps"]:
-                    stats["steps"] = int(s)
+                v = int(s)
+                step_readings.append({"ts": ts, "steps": v})
+                if step_min is None or v < step_min:
+                    step_min = v
+                if v > step_max:
+                    step_max = v
 
         # ── Activity type ──
         elif event_type == "android.sensor.activity":
@@ -263,6 +268,10 @@ def compute_stats(events: list[dict]) -> dict:
                 stats["commute_minutes"] = round(diff / 60)
         except (ValueError, TypeError):
             pass
+
+    # Steps: use delta (max - min) since step counter is cumulative since boot
+    if step_min is not None and step_max > step_min:
+        stats["steps"] = step_max - step_min
 
     return stats
 

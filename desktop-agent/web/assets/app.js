@@ -180,9 +180,7 @@
     }
 
     html += '</div>';
-    const loading = document.createElement('div');
-    loading.insertAdjacentHTML('beforebegin', html);
-    loading.remove();
+    block.insertAdjacentHTML('beforeend', html);
     cardEl.classList.add('expanded');
     if (window.lucide) lucide.createIcons();
   }

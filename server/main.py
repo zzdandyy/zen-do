@@ -10,7 +10,7 @@ from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
-from ai.hourly import generate_hourly_stats, hourly_result_to_dict
+from ai.hourly import HourlyResult, generate_hourly_stats, hourly_result_to_dict
 from ai.utils import LOCAL_TZ, local_now, today_str, utc_range_for_local_date, utc_range_for_local_hour
 from ai.voice_parser import parse_voice
 from config import Config
@@ -61,7 +61,37 @@ async def _hourly_job():
     total = len(raw_events)
 
     if total == 0:
-        logger.info(f"Hourly job: 0 events for {target_date} H{target_hour}, skipping")
+        logger.info(f"Hourly job: 0 events for {target_date} H{target_hour}, writing empty block")
+        # Fetch previous cumulative for continuity
+        prev_blocks = await _get_previous_hourly_blocks(target_date, target_hour, count=1)
+        prev_cumulative = prev_blocks[-1].get("cumulative", {}) if prev_blocks else {}
+        empty = HourlyResult(
+            date=target_date, hour=target_hour,
+            window_start=start_utc, window_end=end_utc,
+            event_count=0, noise_count=0,
+            hourly={"steps_delta": 0, "coding_minutes": 0, "git_commits": 0,
+                    "notification_count": 0, "spent": 0.0, "screen_minutes": 0, "rest_minutes": 0},
+            cumulative=prev_cumulative,
+            narrative="", top_apps=[], git_commits=[],
+            important_notifications=[], browser_visits=[],
+            consumption_items=[], patterns=[],
+            raw_stats={},
+        )
+        empty_data = hourly_result_to_dict(empty)
+        msg = Message(
+            msg_id=str(uuid.uuid4()),
+            msg_type=MsgType.EVENT,
+            sender=Sender.SERVER,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            payload={
+                "event_id": str(uuid.uuid4()),
+                "event_type": "ai.stats.hourly",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "raw": empty_data,
+            },
+        )
+        await store.insert(config.user_id, msg)
+        logger.info(f"Hourly job: empty block written for {target_date} H{target_hour:02d}")
         return
 
     # Noise filter

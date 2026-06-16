@@ -1,12 +1,6 @@
 """Unified AI generation pipeline.
 
-Replaces the scattered job functions (_daily_summary_job, _weekly_summary_job,
-_monthly_summary_job, _interval_summary_job, _update_today_overview) and the
-separate Overview/Insights/Summary AI calls with a single orchestrated pipeline:
-  1. Fetch events (one DB query)
-  2. Preprocess (noise filter, pattern detection, prompt context)
-  3. Single AI call (JSON output: overview + insights + summary)
-  4. Store result in DB + update cache
+Daily reads ai.stats.hourly blocks, weekly/monthly read summary text.
 """
 
 import json
@@ -83,31 +77,6 @@ UNIFIED_SYSTEM_PROMPT = """你是一个个人数据分析师，叫 Zendo。用�
 - insights 部分 2-5 条，每种 type 最多2条
 - overview 部分严格 2-3 句话"""
 
-INTERVAL_SYSTEM_PROMPT = """你是 Zendo，个人数据助手。用户是程序员。
-
-根据最近1-2小时的手机+电脑事件数据，生成一个简短的活动快照。
-
-输出 JSON:
-{
-  "overview": null,
-  "insights": [],
-  "summary": "1-2个自然段，不超过150字，总结这段时间主要做了什么"
-}
-
-## 时段判断
-- 6-9点：起床、通勤
-- 9-12点：上午工作
-- 12-14点：午休
-- 14-18点：下午工作
-- 18-21点：下班、通勤、晚餐
-- 21-0点：晚间
-- 0-6点：睡眠
-
-## 要求
-- 简短精炼，只抓重点
-- 发现事件之间的关联
-- 自然段落，不要 Markdown"""
-
 WEEKLY_SYSTEM_PROMPT = """你是 Zendo，个人数据分析师。用户是程序员。
 
 根据一周每天的结构化数据摘要，生成周报。
@@ -148,7 +117,6 @@ PROMPTS = {
     "daily": UNIFIED_SYSTEM_PROMPT,
     "weekly": WEEKLY_SYSTEM_PROMPT,
     "monthly": MONTHLY_SYSTEM_PROMPT,
-    "interval": INTERVAL_SYSTEM_PROMPT,
 }
 
 # ── Pipeline ─────────────────────────────────────────────────
@@ -162,8 +130,8 @@ async def generate_summary(
     Args:
         store: EventStore instance
         user_id: user identifier
-        period: "daily" | "weekly" | "monthly" | "interval"
-        target_date: date string (YYYY-MM-DD) for daily/interval, or period label
+        period: "daily" | "weekly" | "monthly"
+        target_date: date string (YYYY-MM-DD) for daily, or period label
         summary_cache: optional SummaryCache to update after generation
 
     Returns:
@@ -208,13 +176,12 @@ async def generate_summary(
         )
 
     # 4. Single AI call
-    max_tokens = 512 if period == "interval" else 3072
     try:
         result = await call_llm_json(
             user_prompt,
             system=system_prompt,
             model=DEFAULT_MODEL,
-            max_tokens=max_tokens,
+            max_tokens=3072,
         )
     except Exception as e:
         logger.error(f"Pipeline AI call failed for {period} {target_date}: {e}")
@@ -275,12 +242,6 @@ async def _fetch_events(store, user_id: str, period: str, target_date: str) -> l
     if period == "daily":
         start, end = utc_range_for_local_date(target_date)
         return await store.query_range_all(user_id, start, end)
-
-    elif period == "interval":
-        # Last 2 hours
-        now_utc = datetime.now(timezone.utc)
-        start = (now_utc - timedelta(hours=2)).isoformat()
-        return await store.query_range_all(user_id, start, now_utc.isoformat())
 
     elif period == "weekly":
         # Monday to Sunday
