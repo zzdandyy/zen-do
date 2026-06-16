@@ -1,8 +1,5 @@
 package com.zendo.app.ui.screens
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,9 +47,7 @@ fun TimelineScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 ) {
                     Column(
-                        modifier = Modifier
-                            .padding(14.dp)
-                            .animateContentSize(tween(250, easing = FastOutSlowInEasing)),
+                        modifier = Modifier.padding(14.dp),
                     ) {
                         Text(
                             "${block.hour}:00",
