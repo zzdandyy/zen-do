@@ -331,8 +331,10 @@ def _build_grouped_prompt(
         sys_hints.append(f"- [移动中] 步数增量 {hourly_stats['steps_delta']}")
 
     # Detect potential nap/rest: lock screen / screen_off followed by no unlock in this hour
+    # Sort chronologically — events from query_range_all are DESC (newest first)
+    sorted_events = sorted(events, key=lambda e: e.get("timestamp", ""))
     has_lock_no_unlock = False
-    for e in events:
+    for e in sorted_events:
         if e.get("event_type") in ("desktop.system.lock", "android.device.screen_off"):
             has_lock_no_unlock = True
         elif e.get("event_type") in ("desktop.system.unlock", "android.device.screen_on", "android.device.unlock"):
