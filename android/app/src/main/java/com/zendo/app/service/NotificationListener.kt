@@ -23,9 +23,21 @@ class NotificationListener : NotificationListenerService() {
                     ).toString()
                 } catch (_: Exception) { sbn.packageName })
                 put("category", sbn.notification.category ?: "other")
-                put("title", extras.getString("android.title", "") ?: "")
-                put("text", extras.getString("android.text", "") ?: "")
-                put("summary", extras.getString("android.summaryText", "") ?: "")
+                // Try CharSequence first — some apps (美团, 微信支付) use SpannableString
+                val title = extras.getCharSequence("android.title", "")?.toString() ?: ""
+                val text = extras.getCharSequence("android.text", "")?.toString() ?: ""
+                val subText = extras.getCharSequence("android.subText", "")?.toString() ?: ""
+                val summary = extras.getCharSequence("android.summaryText", "")?.toString() ?: ""
+                // Fallback: try all extras as text
+                val allExtras = if (title.isEmpty() && text.isEmpty()) {
+                    extras.keySet().filter { it != "android.title" && it != "android.text" }
+                        .joinToString(" | ") { "$it=${extras.get(it)?.toString() ?: ""}" }
+                } else ""
+                put("title", title)
+                put("text", text)
+                put("summary", summary)
+                put("sub_text", subText)
+                put("extras_dump", allExtras)
                 put("ticker", n.tickerText?.toString() ?: "")
                 put("is_ongoing", sbn.isOngoing)
                 put("is_clearable", sbn.isClearable)
