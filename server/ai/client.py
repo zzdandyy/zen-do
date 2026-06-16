@@ -9,8 +9,7 @@ logger = logging.getLogger(__name__)
 # DeepSeek via Anthropic-compatible API
 DEFAULT_BASE_URL = os.getenv("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic")
 DEFAULT_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-DEFAULT_MODEL = "deepseek-v4-pro"       # heavy tasks: summary
-FAST_MODEL = "deepseek-v4-flash"         # light tasks: voice parsing
+DEFAULT_MODEL = "deepseek-v4-pro"
 
 
 def _get_config() -> tuple[str, str]:
@@ -41,7 +40,7 @@ async def call_llm(
     prompt: str,
     system: str = "",
     model: str = DEFAULT_MODEL,
-    max_tokens: int = 2048,
+    max_tokens: int | None = None,
 ) -> str:
     """Call LLM via Anthropic-compatible API and return the text response."""
     api_key, base_url = _get_config()
@@ -55,30 +54,36 @@ async def call_llm(
         "content-type": "application/json",
     }
 
-    body = {
+    body: dict = {
         "model": model,
-        "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": prompt}],
-        "thinking": {"type": "disabled"},
+        "thinking": {"type": "enabled", "budget_tokens": 2048},
     }
+    if max_tokens:
+        body["max_tokens"] = max_tokens
     if system:
         body["system"] = system
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
+    async with httpx.AsyncClient(timeout=180.0) as client:
         resp = await client.post(url, headers=headers, json=body)
         resp.raise_for_status()
         data = resp.json()
         logger.debug(f"LLM response: {json.dumps(data, ensure_ascii=False)[:500]}")
-        # Handle both Anthropic format (content[0].text) and plain text content
+        # Extract text blocks (skip thinking blocks when thinking is enabled)
         content = data.get("content", [])
         if isinstance(content, str):
             return content
-        if isinstance(content, list) and len(content) > 0:
-            block = content[0]
-            if isinstance(block, dict):
-                return block.get("text", "") or json.dumps(block)
-            if isinstance(block, str):
-                return block
+        if isinstance(content, list):
+            texts = []
+            for block in content:
+                if isinstance(block, dict):
+                    t = block.get("text", "")
+                    if t:
+                        texts.append(t)
+                elif isinstance(block, str):
+                    texts.append(block)
+            if texts:
+                return "\n".join(texts)
         logger.error(f"Unexpected LLM response format: {json.dumps(data, ensure_ascii=False)[:500]}")
         raise ValueError(f"Unexpected LLM response format")
 
@@ -86,8 +91,8 @@ async def call_llm(
 async def call_llm_json(
     prompt: str,
     system: str = "",
-    model: str = FAST_MODEL,
-    max_tokens: int = 2048,
+    model: str = DEFAULT_MODEL,
+    max_tokens: int | None = None,
 ) -> dict:
     """Call LLM and parse the response as JSON."""
     text = await call_llm(prompt, system, model, max_tokens)

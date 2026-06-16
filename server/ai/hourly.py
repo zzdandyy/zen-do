@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 
-from ai.client import call_llm_json, DEFAULT_MODEL
+from ai.client import call_llm_json
 from ai.utils import local_time, local_date, parse_raw, LOCAL_TZ
 from stats import compute_stats
 
@@ -130,12 +130,9 @@ async def _batch_resolve_consumption(pending: list[dict]) -> list[dict]:
     )
 
     try:
-        from ai.client import FAST_MODEL
         result = await call_llm_json(
             prompt,
             system="你是消费数据提取工具。只输出 JSON，不要任何解释。",
-            model=FAST_MODEL,
-            max_tokens=256,
         )
         # Filter out items with amount 0 or missing amount
         return [
@@ -823,8 +820,6 @@ async def generate_hourly_stats(
         result = await call_llm_json(
             prompt,
             system=HOURLY_SYSTEM_PROMPT,
-            model=DEFAULT_MODEL,
-            max_tokens=2048,
         )
     except Exception as e:
         logger.error(f"Hourly AI call failed for {date_str} H{hour}: {e}")

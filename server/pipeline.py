@@ -8,7 +8,7 @@ import logging
 import uuid
 from datetime import datetime, timezone, timedelta
 
-from ai.client import call_llm_json, DEFAULT_MODEL
+from ai.client import call_llm_json
 from ai.utils import LOCAL_TZ, local_now, utc_range_for_local_date, today_str
 from models import Message, MsgType, Sender
 from preprocessor import EventPreprocessor
@@ -180,8 +180,6 @@ async def generate_summary(
         result = await call_llm_json(
             user_prompt,
             system=system_prompt,
-            model=DEFAULT_MODEL,
-            max_tokens=3072,
         )
     except Exception as e:
         logger.error(f"Pipeline AI call failed for {period} {target_date}: {e}")
@@ -348,8 +346,6 @@ async def _generate_daily_from_hourly(
         result = await call_llm_json(
             user_prompt,
             system=UNIFIED_SYSTEM_PROMPT,
-            model=DEFAULT_MODEL,
-            max_tokens=3072,
         )
     except Exception as e:
         logger.error(f"Daily from hourly AI call failed for {target_date}: {e}")

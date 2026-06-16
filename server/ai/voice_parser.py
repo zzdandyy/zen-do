@@ -1,7 +1,7 @@
 import json
 import logging
 
-from .client import call_llm_json, FAST_MODEL
+from .client import call_llm_json
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ USER_PROMPT_TEMPLATE = "请分析以下语音记录：\n\n{transcript}"
 async def parse_voice(transcript: str) -> dict:
     """Parse a voice transcript into structured data."""
     prompt = USER_PROMPT_TEMPLATE.format(transcript=transcript)
-    result = await call_llm_json(prompt, SYSTEM_PROMPT, model=FAST_MODEL, max_tokens=1024)
+    result = await call_llm_json(prompt, SYSTEM_PROMPT)
 
     logger.info(
         f"Voice parsed: {len(result.get('todos', []))} todos, "
