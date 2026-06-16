@@ -281,8 +281,9 @@ async def get_stats(
         start, end = utc_range_for_local_date(target_date)
 
         if period == "today":
-            # Extended window: last 12h UTC, for cross-midnight sleep detection
-            sleep_start_utc = (local_now - timedelta(hours=12)).astimezone(timezone.utc).isoformat()
+            # Extended window: from start of previous day, for cross-midnight sleep detection
+            sleep_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+            sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
             sleep_end_utc = local_now.astimezone(timezone.utc).isoformat()
 
             # 1. Find latest hourly block for real-time cumulative stats
@@ -423,7 +424,9 @@ async def get_overview(user_id: str, date: str | None = None):
     start, end = utc_range_for_local_date(target_date)
     if target_date == today_str():
         # Reuse same logic as /stats?period=today
-        sleep_start_utc = (local_now - timedelta(hours=12)).astimezone(timezone.utc).isoformat()
+        # Look back to start of previous day for cross-midnight sleep detection
+        sleep_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
 
         # Latest hourly cumulative
         hourly_rows = await store.query_range_all(user_id, start, end)
