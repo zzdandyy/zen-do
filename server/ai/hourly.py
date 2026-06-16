@@ -719,6 +719,7 @@ async def generate_hourly_stats(
     prev_blocks: list[dict],  # previous ai.stats.hourly blocks (0-2)
     signal_count: int,
     noise_count: int,
+    sleep_stats: dict | None = None,  # pre-computed sleep from extended window
 ) -> HourlyResult | None:
     """Generate AI-powered hourly stats.
 
@@ -768,6 +769,11 @@ async def generate_hourly_stats(
     raw_stats = compute_stats(events)
     # Override total_spent with Phase 1 consumption extraction
     raw_stats["total_spent"] = sum(c.get("amount", 0) for c in consumption_confirmed)
+    # Override sleep stats from extended window (cross-midnight detection)
+    if sleep_stats:
+        raw_stats["sleep_hours"] = sleep_stats.get("sleep_hours", 0.0)
+        raw_stats["nap_hours"] = sleep_stats.get("nap_hours", 0.0)
+        raw_stats["idle_segments"] = sleep_stats.get("idle_segments", [])
     prev_cumulative = prev_blocks[-1].get("cumulative", {}) if prev_blocks else {}
 
     # Compute hourly stats from raw_stats

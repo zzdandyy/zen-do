@@ -12,14 +12,26 @@ from datetime import datetime, timezone, timedelta
 
 sys.path.insert(0, 'server')
 
+from datetime import datetime as dt, timezone, timedelta
 from store import EventStore
 from preprocessor import EventPreprocessor
+from stats import compute_stats
 from ai.hourly import generate_hourly_stats, hourly_result_to_dict
 from ai.utils import utc_range_for_local_hour
 from models import Message, MsgType, Sender
 from config import Config
 
 DB = "/var/lib/docker/volumes/zen-do-data/_data/zendo.db"
+
+
+async def _compute_sleep_stats(store, config, window_start: str, window_end: str) -> dict:
+    """Compute sleep stats from extended window (18h back from window_start)."""
+    ws = dt.fromisoformat(window_start.replace("Z", "+00:00"))
+    sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
+    events = await store.query_range(config.user_id, start=sleep_start, end=window_end, limit=5000)
+    if events:
+        return compute_stats(events)
+    return {"sleep_hours": 0.0, "nap_hours": 0.0, "idle_segments": []}
 
 
 async def gen_hour(date_str: str, hour: int, store: EventStore,
@@ -104,6 +116,7 @@ async def gen_hour(date_str: str, hour: int, store: EventStore,
         events=signal, hour=hour, date_str=date_str,
         window_start=start_utc, window_end=end_utc,
         prev_blocks=prev_blocks, signal_count=total, noise_count=noise_count,
+        sleep_stats=await _compute_sleep_stats(store, config, start_utc, end_utc),
     )
 
     if result is None:

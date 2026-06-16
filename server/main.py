@@ -107,6 +107,13 @@ async def _hourly_job():
     # Fetch previous hourly blocks for context
     prev_blocks = await _get_previous_hourly_blocks(target_date, target_hour, count=2)
 
+    # Sleep stats from extended window (18h back from window_start)
+    from datetime import datetime as dt
+    ws = dt.fromisoformat(start_utc.replace("Z", "+00:00"))
+    sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
+    sleep_events = await store.query_range(config.user_id, start=sleep_start, end=end_utc, limit=5000)
+    sleep_stats = compute_stats(sleep_events) if sleep_events else None
+
     result = await generate_hourly_stats(
         events=signal,
         hour=target_hour,
@@ -116,6 +123,7 @@ async def _hourly_job():
         prev_blocks=prev_blocks,
         signal_count=total,
         noise_count=noise_count,
+        sleep_stats=sleep_stats,
     )
 
     if result is None:
@@ -281,11 +289,6 @@ async def get_stats(
         start, end = utc_range_for_local_date(target_date)
 
         if period == "today":
-            # Extended window: look back 18h to catch late-night sleep onset
-            sleep_start = local_now - timedelta(hours=18)
-            sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
-            sleep_end_utc = local_now.astimezone(timezone.utc).isoformat()
-
             # 1. Find latest hourly block for real-time cumulative stats
             hourly_rows = await store.query_range_all(user_id, start, end)
             latest_hourly = None
@@ -301,11 +304,23 @@ async def get_stats(
                         if latest_hourly is None or raw.get("hour", -1) > latest_hourly.get("hour", -1):
                             latest_hourly = raw
 
-            # 2. Compute sleep from extended window (uses sliding-window detection)
-            sleep_events = await store.query_range(user_id, start=sleep_start_utc, end=sleep_end_utc, limit=3000)
-            sleep_stats = compute_stats(sleep_events)
+            # 2. Sleep from latest hourly block (stable, pre-computed with extended window)
+            if latest_hourly:
+                rs = latest_hourly.get("raw_stats", {})
+                sleep_stats = {
+                    "sleep_hours": rs.get("sleep_hours", 0.0),
+                    "nap_hours": rs.get("nap_hours", 0.0),
+                    "idle_segments": rs.get("idle_segments", []),
+                }
+            else:
+                # Fallback: no hourly block yet → compute from extended window
+                sleep_start = local_now - timedelta(hours=18)
+                sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
+                sleep_end_utc = local_now.astimezone(timezone.utc).isoformat()
+                sleep_events = await store.query_range(user_id, start=sleep_start_utc, end=sleep_end_utc, limit=3000)
+                sleep_stats = compute_stats(sleep_events) if sleep_events else {"sleep_hours": 0.0, "nap_hours": 0.0, "idle_segments": []}
 
-            # 3. Merge: cumulative (AI-tracked live) + sleep (from extended window)
+            # 3. Merge: cumulative (AI-tracked live) + sleep (from hourly block)
             if latest_hourly and latest_hourly.get("cumulative"):
                 cum = latest_hourly["cumulative"]
 
@@ -423,12 +438,7 @@ async def get_overview(user_id: str, date: str | None = None):
     local_now = datetime.now(timezone.utc).astimezone(zone)
     start, end = utc_range_for_local_date(target_date)
     if target_date == today_str():
-        # Reuse same logic as /stats?period=today
-        # Extended window: look back 18h to catch late-night sleep onset
-        sleep_start = local_now - timedelta(hours=18)
-        sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
-
-        # Latest hourly cumulative
+        # Sleep from latest hourly block (stable, cross-midnight)
         hourly_rows = await store.query_range_all(user_id, start, end)
         latest_hourly = None
         for row in hourly_rows:
@@ -441,9 +451,20 @@ async def get_overview(user_id: str, date: str | None = None):
                     if latest_hourly is None or raw.get("hour", -1) > latest_hourly.get("hour", -1):
                         latest_hourly = raw
 
-        # Sleep from extended window
-        sleep_events = await store.query_range(user_id, start=sleep_start_utc, limit=3000)
-        sleep_stats = compute_stats(sleep_events)
+        # Sleep: from latest hourly block's raw_stats (computed with extended window)
+        hourly_sleep = latest_hourly.get("raw_stats", {}) if latest_hourly else {}
+        sleep_stats = {
+            "sleep_hours": hourly_sleep.get("sleep_hours", 0.0),
+            "nap_hours": hourly_sleep.get("nap_hours", 0.0),
+            "idle_segments": hourly_sleep.get("idle_segments", []),
+        }
+
+        # Fallback: no hourly block yet → compute from extended window
+        if not latest_hourly:
+            sleep_start = local_now - timedelta(hours=18)
+            sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
+            sleep_events = await store.query_range(user_id, start=sleep_start_utc, limit=3000)
+            sleep_stats = compute_stats(sleep_events) if sleep_events else sleep_stats
 
         if latest_hourly and latest_hourly.get("cumulative"):
             cum = latest_hourly["cumulative"]
