@@ -149,7 +149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val c = cardsArr.getJSONObject(i)
                             cards.add(OverviewCard(
                                 key = c.optString("key", ""), icon = c.optString("icon", ""),
-                                label = c.optString("label", ""), value = c.opt("value")?.toString() ?: "—",
+                                label = c.optString("label", ""), value = c.opt("value")?.let { if (it == JSONObject.NULL) null else it.toString() } ?: "—",
                                 unit = c.optString("unit", ""), compare = c.optString("compare", null),
                                 trend = c.optString("trend", null),
                             ))
