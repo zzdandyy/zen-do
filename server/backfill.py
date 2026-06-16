@@ -65,13 +65,10 @@ async def backfill():
 
         prev_blocks: list[dict] = []
 
-        for hour in hours:
-            events = by_hour[(date_str, hour)]
+        # Process ALL 24 hours, not just hours with data
+        for hour in range(24):
+            events = by_hour.get((date_str, hour), [])
             raw_count = len(events)
-
-            # Noise filter
-            signal, noise_count = preprocessor._filter_noise(events)
-            preprocessor._clear_buckets()
 
             # Time window
             start = datetime.fromisoformat(f"{date_str}T{hour:02d}:00:00").replace(tzinfo=LOCAL_TZ)
@@ -79,15 +76,14 @@ async def backfill():
             start_utc = start.astimezone(timezone.utc).isoformat()
             end_utc = end.astimezone(timezone.utc).isoformat()
 
-            if not signal:
-                print(f"  H{hour:02d}: {raw_count} raw → {noise_count} noise, 0 signal (skipping AI)")
-                # Empty block with previous cumulative
+            if raw_count == 0:
+                # Truly empty hour (e.g. sleeping) — carry forward cumulative
+                print(f"  H{hour:02d}: 0 events (empty block)")
                 prev_cumulative = prev_blocks[-1].get("cumulative", {}) if prev_blocks else {}
-                from ai.hourly import HourlyResult
                 empty = HourlyResult(
                     date=date_str, hour=hour,
                     window_start=start_utc, window_end=end_utc,
-                    event_count=0, noise_count=noise_count,
+                    event_count=0, noise_count=0,
                     hourly={"steps_delta": 0, "coding_minutes": 0, "git_commits": 0,
                             "notification_count": 0, "spent": 0.0, "screen_minutes": 0, "rest_minutes": 0},
                     cumulative=prev_cumulative,
@@ -98,8 +94,29 @@ async def backfill():
                 )
                 block = hourly_result_to_dict(empty)
             else:
-                print(f"  H{hour:02d}: {raw_count} raw → {len(signal)} signal + {noise_count} noise → AI call...")
-                result = await generate_hourly_stats(
+                # Noise filter
+                signal, noise_count = preprocessor._filter_noise(events)
+                preprocessor._clear_buckets()
+
+                if not signal:
+                    print(f"  H{hour:02d}: {raw_count} raw → {noise_count} noise, 0 signal (skipping AI)")
+                    prev_cumulative = prev_blocks[-1].get("cumulative", {}) if prev_blocks else {}
+                    empty = HourlyResult(
+                        date=date_str, hour=hour,
+                        window_start=start_utc, window_end=end_utc,
+                        event_count=0, noise_count=noise_count,
+                        hourly={"steps_delta": 0, "coding_minutes": 0, "git_commits": 0,
+                                "notification_count": 0, "spent": 0.0, "screen_minutes": 0, "rest_minutes": 0},
+                        cumulative=prev_cumulative,
+                        narrative="", top_apps=[], git_commits=[],
+                        important_notifications=[], browser_visits=[],
+                        consumption_items=[], patterns=[],
+                        raw_stats=compute_stats([]),
+                    )
+                    block = hourly_result_to_dict(empty)
+                else:
+                    print(f"  H{hour:02d}: {raw_count} raw → {len(signal)} signal + {noise_count} noise → AI call...")
+                    result = await generate_hourly_stats(
                     events=signal,
                     hour=hour,
                     date_str=date_str,
@@ -115,17 +132,19 @@ async def backfill():
                 block = hourly_result_to_dict(result)
                 print(f"    OK: {result.narrative[:80]}...")
 
-            # Store
+            # Store — use a timestamp within the hour's UTC range
+            # so date-based queries can find it
+            event_ts = start.astimezone(timezone.utc)
             import uuid as _uuid
             msg = Message(
                 msg_id=str(_uuid.uuid4()),
                 msg_type=MsgType.EVENT,
                 sender=Sender.SERVER,
-                timestamp=datetime.now(timezone.utc).isoformat(),
+                timestamp=event_ts.isoformat(),
                 payload={
                     "event_id": str(_uuid.uuid4()),
                     "event_type": "ai.stats.hourly",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "timestamp": event_ts.isoformat(),
                     "raw": block,
                 },
             )

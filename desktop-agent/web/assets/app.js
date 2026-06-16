@@ -79,7 +79,11 @@
 
   async function loadDaily() {
     try {
-      state.dailyData = await api(`/summary/default/daily?date=${state.currentDate}`);
+      const data = await api(`/overview/default?date=${state.currentDate}`);
+      // /overview returns {text, cards, stats} — adapt to what renderOverview expects
+      if (data) {
+        state.dailyData = { overview: data.text, stats: data.stats || {}, insights: data.insights };
+      }
     } catch (_) { state.dailyData = null; }
   }
 

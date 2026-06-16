@@ -168,20 +168,14 @@ async def _interval_job():
 
 
 async def _get_previous_hourly_blocks(date_str: str, hour: int, count: int = 2) -> list[dict]:
-    """Fetch previous ai.stats.hourly blocks for context."""
+    """Fetch previous ai.stats.hourly blocks for context. Never crosses day boundary."""
     blocks = []
     current_hour = hour
-    current_date = date_str
-    while len(blocks) < count:
+    while len(blocks) < count and current_hour > 0:
         current_hour -= 1
-        if current_hour < 0:
-            current_hour = 23
-            # Go back one day
-            d = datetime.fromisoformat(current_date) - timedelta(days=1)
-            current_date = d.strftime("%Y-%m-%d")
 
-        # Query for this hour
-        start, end = utc_range_for_local_date(current_date)
+        # Query for this hour (same date only)
+        start, end = utc_range_for_local_date(date_str)
         rows = await store.query_range_all(config.user_id, start, end)
         for row in rows:
             if row.get("event_type") == "ai.stats.hourly":
@@ -191,7 +185,7 @@ async def _get_previous_hourly_blocks(date_str: str, hour: int, count: int = 2) 
                         raw = json.loads(raw)
                     except Exception:
                         continue
-                if raw.get("hour") == current_hour and raw.get("date") == current_date:
+                if raw.get("hour") == current_hour and raw.get("date") == date_str:
                     blocks.insert(0, raw)
                     break
 
@@ -464,6 +458,7 @@ async def get_overview(user_id: str, date: str | None = None):
         "date": target_date,
         "text": overview_text,
         "cards": _build_overview_cards(card_stats),
+        "stats": card_stats,
     }
 
 

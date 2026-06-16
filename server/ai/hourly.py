@@ -106,7 +106,8 @@ HOURLY_SYSTEM_PROMPT = """你是 Zendo 个人数据助手。你会收到用户�
 - 如果检测到连续息屏 > 15 分钟且环境光很暗，标记为 rest
 - 如果步数持续增加 + WiFi 切换，标记为 commute
 - 上下文连续性：如果前一个小时在做某事，本小时继续，请在 narrative 中体现
-- cumulative 数字 = 上小时 cumulative + 本小时 hourly 增量
+- **步数计算规则（重要）**：事件中的"累计 N"是手机传感器开机以来的累计值，不会在午夜清零。hours_delta = 本小时最后累计 - 本小时第一累计（保留正数，负数为-1视为0）。cumulative.steps 必须从当天 0 点开始算，不能用传感器累计值。如果前一个小时是前一天 23 点，cumulative 必须清零重新开始。
+- **cumulative 计算**：cumulative = 上小时 cumulative + 本小时 hourly 增量。如果是当天第一个小时，上小时 cumulative 视为 0。
 - 所有时间是北京时间 (UTC+8)"""
 
 
