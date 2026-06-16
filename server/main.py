@@ -281,8 +281,8 @@ async def get_stats(
         start, end = utc_range_for_local_date(target_date)
 
         if period == "today":
-            # Extended window: from start of previous day, for cross-midnight sleep detection
-            sleep_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+            # Extended window: look back 18h to catch late-night sleep onset
+            sleep_start = local_now - timedelta(hours=18)
             sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
             sleep_end_utc = local_now.astimezone(timezone.utc).isoformat()
 
@@ -424,8 +424,8 @@ async def get_overview(user_id: str, date: str | None = None):
     start, end = utc_range_for_local_date(target_date)
     if target_date == today_str():
         # Reuse same logic as /stats?period=today
-        # Look back to start of previous day for cross-midnight sleep detection
-        sleep_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        # Extended window: look back 18h to catch late-night sleep onset
+        sleep_start = local_now - timedelta(hours=18)
         sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
 
         # Latest hourly cumulative
