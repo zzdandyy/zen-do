@@ -47,7 +47,7 @@ async def _hourly_job():
     daily report generation after completing the 23:00 block.
     """
     zone = timezone(timedelta(hours=8))
-    now = datetime.now(zone)
+    now = datetime.now(zone) + timedelta(seconds=5)  # 5s buffer to clear hour boundary
     # Target: the hour that just ended
     target_hour = (now.hour - 1) % 24
     target_date = (now - timedelta(hours=1)).strftime("%Y-%m-%d")
