@@ -234,9 +234,58 @@ Three-layer AI pipeline:
 | `ai.summary.monthly` | pipeline.py | date, period, overview, insights[], summary |
 | `ai.parsed` | voice_parser + text | result_type (consumption/todo/note/command), data{} |
 
+## Development Workflow
+
+**Always work locally first, deploy once verified.** The Makefile has everything needed — no need to `docker exec`.
+
+```bash
+# 1. Copy production DB locally (if you need real data)
+cp /var/lib/docker/volumes/zen-do-data/_data/zendo.db data/
+rm -f data/zendo.db-wal data/zendo.db-shm
+sqlite3 data/zendo.db "PRAGMA wal_checkpoint(TRUNCATE);"
+
+# 2. Run server locally
+make run-server  # → :8765, uses data/zendo.db
+
+# 3. Regenerate hourly blocks for debugging
+PYTHONPATH=. python3 scripts/gen_hourly.py <date> <start_hour> <end_hour>
+
+# 4. Delete an hourly block (if regenerating with fixed code)
+#    Stop server first (it holds WAL lock), then:
+sqlite3 data/zendo.db "DELETE FROM events WHERE user_id='default' AND event_type='ai.stats.hourly' AND json_extract(raw_data, '$.date')='YYYY-MM-DD' AND json_extract(raw_data, '$.hour')=N;"
+
+# 5. Deploy
+make deploy
+```
+
+**Key paths:**
+- Local DB: `data/zendo.db` (configured in `server/config.yaml`)
+- Production DB (Docker volume): `/var/lib/docker/volumes/zen-do-data/_data/zendo.db`
+- Hourly regeneration script: `scripts/gen_hourly.py` (takes date, start_hour, end_hour)
+
+**Hourly job dedup:** `_hourly_job` skips if `ai.stats.hourly` already exists for that hour. To regenerate, delete the old block first.
+
+**Scheduler timezone:** All `every_day(hour=...)` calls use Beijing time (UTC+8). Before 2026-06-16 the scheduler used UTC `datetime.now()`, causing daily/weekly/monthly to fire 8 hours late.
+
+**Sleep detection debugging:**
+- `compute_stats()` is pure Python — no LLM needed, just call it with event list
+- Sleep/nap gaps need both `idle_start` and `active_start` in the query window. The sleep window extends 18h backward + 3h forward to catch both boundaries.
+- Lock screen creates a race condition: `desktop.app.foreground` events within 30s of lock are stale readings, not real activity. `_desktop_active_between()` ignores the first 30s of any idle gap.
+
 ## Deployment
 
 Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL via Let's Encrypt).
+
+**For DB operations:** copy the volume's DB locally, work there, then copy back after `docker stop`.
+```bash
+cp /var/lib/docker/volumes/zen-do-data/_data/zendo.db data/prod.db
+# ... work locally ...
+docker stop zen-do-server
+cp data/prod.db /var/lib/docker/volumes/zen-do-data/_data/zendo.db
+rm -f /var/lib/docker/volumes/zen-do-data/_data/zendo.db-wal
+docker start zen-do-server
+```
+Never `docker exec` / `docker cp` while the container is running — WAL locks cause silent failures.
 
 **Production URLs:**
 - REST API: `https://yuyuyu.uno/zen-do/api/{path}`
@@ -253,34 +302,36 @@ Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL v
 
 ## AI Prompt Design
 
-All AI calls use `deepseek-v4-pro` model. DeepSeek thinking must be disabled via `"thinking": {"type": "disabled"}`.
+All AI calls use `deepseek-v4-pro` model with `"thinking": {"type": "enabled", "budget_tokens": 2048}`. No max_tokens limit (unbounded output).
 
 ### Hourly Stats (`server/ai/hourly.py`)
 
-**HOURLY_SYSTEM_PROMPT** — Explains event types, teaches the AI to extract important notifications (payment, alarm, weather), detect consumption items, mark rest/commute patterns. Outputs structured JSON: `{narrative, hourly, cumulative, top_apps, git_commits, important_notifications, consumption_items, patterns}`.
+**HOURLY_SYSTEM_PROMPT** — 1-2 sentence Chinese narrative per hour. Natural tone like Apple Health / Oura summaries. Structured JSON output: `{narrative, hourly, cumulative, top_apps, git_commits, important_notifications, consumption_items, patterns}`.
 
-**Input**: Raw signal events for one hour (text-formatted via `_format_event()`) + previous 1-2 `ai.stats.hourly` complete blocks as context + previous cumulative stats.
+**Input**: Raw signal events (text-formatted via `_format_event()`) + previous 1-2 hourly blocks as context.
 
-**`_format_event()`** — Converts a single event row to a human-readable Chinese line. Handles 40+ event types. Skips noise (notification.removed, browser.idle). Returns None for skipped events.
+### Daily Report (`server/pipeline.py`) — Two AI calls, shared data
 
-Empty hours (0 events) skip AI call, write a minimal block with zero stats and previous cumulative.
+Daily uses two separate AI calls with the same data prompt (hourly blocks + raw event timeline):
 
-### Daily Report (`server/pipeline.py`)
+1. **`DAILY_SUMMARY_PROMPT`** → `call_llm()` → pure Markdown. Story-driven daily narrative with emoji section headers and bold time markers. No JSON wrapping — AI focuses on writing quality.
 
-**UNIFIED_SYSTEM_PROMPT** — Receives 24 `ai.stats.hourly` blocks (not raw events). Outputs JSON: `{overview, insights, summary}`.
+2. **`DAILY_OVERVIEW_PROMPT`** → `call_llm_json()` → `{overview, insights}`. Structured extraction for the overview card + insight cards in the UI.
 
-**Input**: Aggregated hourly narratives + cumulative stats + git commits + important notifications + consumption items from all 24 blocks. Much shorter than raw event dump — about 100 lines vs 1900.
+**Data prompt** (`_build_daily_data_prompt`): hourly narratives + raw event timeline (filtered to signal types: git, browser, foreground, lock/unlock, screen, steps, etc.) + cumulative stats + detected patterns.
 
 ### Weekly / Monthly (`server/pipeline.py`)
 
-Read daily summary text (not hourly blocks). Weekly summarizes 7 daily reports; monthly summarizes weekly reports.
+Read daily summary text. Single AI call each, JSON output `{overview, insights, summary}`.
 
-Key design decisions:
-- Three-layer architecture: hourly (raw events + context → structured JSON) → daily (24 hourly blocks → overview + insights + summary) → weekly/monthly (daily text → trend report)
-- Each layer depends only on the layer above, never on raw events directly
-- Notification content (title + text) is preserved in hourly blocks so AI can extract payments, alarms, weather
+## Key Design Decisions
+
+- Three-layer AI pipeline: hourly (raw events → structured JSON) → daily (hourly blocks + raw event timeline → Markdown + JSON) → weekly/monthly (daily text → trend report)
 - All times Beijing time (UTC+8)
-- Sleep detection uses sliding windows (no hardcoded hour ranges), based on screen gaps > 10 min + ambient light + steps
+- Sleep detection: sliding window over screen/lock gaps. >120min = sleep, 10-120min = nap. Desktop activity vetoes unless within 30s of lock boundary (stale poll race condition).
+- Daily summary is now two separate AI calls: pure Markdown for narrative quality, JSON for structured overview/insights
+- Hourly job generates for the PREVIOUS hour (`target_hour = (now.hour - 1) % 24`) with 5s buffer
+- Scheduler uses Beijing time; daily runs at 00:01 BJ, weekly at 00:05 BJ (Monday-gated), monthly at 00:10 BJ (1st-gated)
 
 ## Config
 

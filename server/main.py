@@ -70,7 +70,8 @@ async def _hourly_job():
     from datetime import datetime as dt
     ws = dt.fromisoformat(start_utc.replace("Z", "+00:00"))
     sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
-    sleep_events = await store.query_range(config.user_id, start=sleep_start, end=end_utc, limit=5000)
+    sleep_end = (ws + timedelta(hours=3)).isoformat().replace("+00:00", "Z")  # +3h to catch unlock after window
+    sleep_events = await store.query_range(config.user_id, start=sleep_start, end=sleep_end, limit=5000)
     _sleep = compute_stats(sleep_events) if sleep_events else {}
     empty_sleep_h = _sleep.get("sleep_hours", 0.0)
     empty_nap_h = _sleep.get("nap_hours", 0.0)
@@ -519,7 +520,8 @@ async def get_overview(user_id: str, date: str | None = None):
         else:
             card_stats = {"steps": 0, "coding_minutes": 0, "total_spent": 0.0,
                           "screen_minutes": 0, "notification_count": 0, "sleep_hours": 0.0}
-        insights = []
+        # Today: use daily summary cache for insights, hourly for real-time stats
+        insights = cached.get("insights", []) if cached else []
     else:
         # Past dates: prefer daily cache, fallback to hourly cumulative
         card_stats = cached.get("stats", {}) if cached else {}

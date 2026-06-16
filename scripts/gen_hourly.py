@@ -28,7 +28,8 @@ async def _compute_sleep_stats(store, config, window_start: str, window_end: str
     """Compute sleep stats and prev_step_raw from extended window (18h back from window_start)."""
     ws = dt.fromisoformat(window_start.replace("Z", "+00:00"))
     sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
-    events = await store.query_range(config.user_id, start=sleep_start, end=window_end, limit=5000)
+    sleep_end = (ws + timedelta(hours=3)).isoformat().replace("+00:00", "Z")  # +3h to catch unlock after window
+    events = await store.query_range(config.user_id, start=sleep_start, end=sleep_end, limit=5000)
     # Extract last raw step reading before window_start for cross-boundary correction
     prev_step_raw = 0
     for e in sorted(events, key=lambda e: e.get("timestamp", "")):

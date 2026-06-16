@@ -389,8 +389,11 @@ def _detect_idle_periods(
     def _desktop_active_between(start_dt: datetime, end_dt: datetime) -> bool:
         if not desktop_active_times:
             return False
+        # Ignore desktop events within 30s of idle_start — race condition with lock screen /
+        # screen off where activity monitor still polls a stale foreground window
+        adjusted_start = start_dt + timedelta(seconds=30)
         for dt in desktop_active_times:
-            if start_dt <= dt <= end_dt:
+            if adjusted_start <= dt <= end_dt:
                 return True
         return False
 
