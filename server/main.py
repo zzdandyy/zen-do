@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
 from ai.hourly import generate_hourly_stats, hourly_result_to_dict
-from ai.utils import LOCAL_TZ, local_now, today_str, utc_range_for_local_date
+from ai.utils import LOCAL_TZ, local_now, today_str, utc_range_for_local_date, utc_range_for_local_hour
 from ai.voice_parser import parse_voice
 from config import Config
 from hub import WsHub
@@ -24,6 +24,9 @@ from store import EventStore
 from summary_store import SummaryCache
 
 logger = logging.getLogger(__name__)
+
+# Configure logging early so scheduler and other modules can log
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
 config = Config.load()
 hub = WsHub()
@@ -49,11 +52,9 @@ async def _hourly_job():
     target_hour = (now.hour - 1) % 24
     target_date = (now - timedelta(hours=1)).strftime("%Y-%m-%d")
 
-    # Time window for this hour
-    start = now.replace(hour=target_hour, minute=0, second=0, microsecond=0)
-    end = now.replace(hour=target_hour, minute=59, second=59, microsecond=999999)
-    start_utc = start.astimezone(timezone.utc).isoformat()
-    end_utc = end.astimezone(timezone.utc).isoformat()
+    # Time window for this hour — use target_date to avoid midnight-crossing bug
+    # (now.replace(hour=23) at 00:01 would give today 23:00, not yesterday)
+    start_utc, end_utc = utc_range_for_local_hour(target_date, target_hour)
 
     # Fetch raw events
     raw_events = await store.query_range_all(config.user_id, start_utc, end_utc)
@@ -617,6 +618,5 @@ async def _emit_parsed(user_id: str, voice_event_id: str, result_type: str, data
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     import uvicorn
-    uvicorn.run("main:app", host=config.host, port=config.port, reload=True)
+    uvicorn.run("main:app", host=config.host, port=config.port)
