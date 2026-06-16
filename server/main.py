@@ -66,22 +66,34 @@ async def _hourly_job():
     raw_events = existing
     total = len(raw_events)
 
+    # Compute sleep stats for empty-block narrative and raw_stats
+    from datetime import datetime as dt
+    ws = dt.fromisoformat(start_utc.replace("Z", "+00:00"))
+    sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
+    sleep_events = await store.query_range(config.user_id, start=sleep_start, end=end_utc, limit=5000)
+    _sleep = compute_stats(sleep_events) if sleep_events else {}
+    empty_sleep_h = _sleep.get("sleep_hours", 0.0)
+    empty_nap_h = _sleep.get("nap_hours", 0.0)
+
     if total == 0:
         logger.info(f"Hourly job: 0 events for {target_date} H{target_hour}, writing empty block")
         # Fetch previous cumulative for continuity
         prev_blocks = await _get_previous_hourly_blocks(target_date, target_hour, count=1)
         prev_cumulative = prev_blocks[-1].get("cumulative", {}) if prev_blocks else {}
+        empty_narrative = "睡眠中" if (empty_sleep_h > 0 or empty_nap_h > 0) else ""
         empty = HourlyResult(
             date=target_date, hour=target_hour,
             window_start=start_utc, window_end=end_utc,
             event_count=0, noise_count=0,
             hourly={"steps_delta": 0, "coding_minutes": 0, "git_commits": 0,
-                    "notification_count": 0, "spent": 0.0, "screen_minutes": 0, "rest_minutes": 0},
+                    "notification_count": 0, "spent": 0.0, "screen_minutes": 0,
+                    "rest_minutes": empty_sleep_h * 60 + empty_nap_h * 60},
             cumulative=prev_cumulative,
-            narrative="", top_apps=[], git_commits=[],
+            narrative=empty_narrative, top_apps=[], git_commits=[],
             important_notifications=[], browser_visits=[],
             consumption_items=[], patterns=[],
-            raw_stats={},
+            raw_stats={"sleep_hours": empty_sleep_h, "nap_hours": empty_nap_h,
+                       "idle_segments": _sleep.get("idle_segments", [])},
         )
         empty_data = hourly_result_to_dict(empty)
         msg = Message(

@@ -69,22 +69,28 @@ async def gen_hour(date_str: str, hour: int, store: EventStore,
                     prev_blocks.append(raw)
 
     prev_cumulative = prev_blocks[-1].get("cumulative", {}) if prev_blocks else {}
+    sleep_stats = await _compute_sleep_stats(store, config, start_utc, end_utc)
 
     print(f"\n{'='*50}")
     print(f"H{hour:02d}: {total} events", end="")
 
     if total == 0:
         print(" → empty block")
+        empty_narrative = ""
+        if sleep_stats.get("sleep_hours", 0) > 0 or sleep_stats.get("nap_hours", 0) > 0:
+            empty_narrative = "睡眠中"
         empty = {
             "date": date_str, "hour": hour,
             "window": {"start": start_utc, "end": end_utc},
             "event_count": 0, "noise_count": 0,
             "hourly": {"steps_delta": 0, "coding_minutes": 0, "git_commits": 0,
-                     "notification_count": 0, "spent": 0.0, "screen_minutes": 0, "rest_minutes": 0},
+                     "notification_count": 0, "spent": 0.0, "screen_minutes": 0, "rest_minutes": sleep_stats.get("sleep_hours", 0.0) * 60 + sleep_stats.get("nap_hours", 0.0) * 60},
             "cumulative": prev_cumulative,
-            "narrative": "", "top_apps": [], "git_commits": [],
+            "narrative": empty_narrative, "top_apps": [], "git_commits": [],
             "important_notifications": [], "browser_visits": [],
-            "consumption_items": [], "patterns": [], "raw_stats": {},
+            "consumption_items": [], "patterns": [],
+            "raw_stats": {"sleep_hours": sleep_stats.get("sleep_hours", 0.0), "nap_hours": sleep_stats.get("nap_hours", 0.0),
+                          "idle_segments": sleep_stats.get("idle_segments", [])},
         }
         event_ts = start_utc  # Use hour's UTC time, not now()
         msg = Message(
@@ -105,16 +111,22 @@ async def gen_hour(date_str: str, hour: int, store: EventStore,
     if not signal:
         print(f"  All noise, writing empty block")
         event_ts = start_utc
+        empty_narrative = ""
+        if sleep_stats.get("sleep_hours", 0) > 0 or sleep_stats.get("nap_hours", 0) > 0:
+            empty_narrative = "睡眠中"
         empty = {
             "date": date_str, "hour": hour,
             "window": {"start": start_utc, "end": end_utc},
             "event_count": 0, "noise_count": noise_count,
             "hourly": {"steps_delta": 0, "coding_minutes": 0, "git_commits": 0,
-                     "notification_count": 0, "spent": 0.0, "screen_minutes": 0, "rest_minutes": 0},
+                     "notification_count": 0, "spent": 0.0, "screen_minutes": 0,
+                     "rest_minutes": sleep_stats.get("sleep_hours", 0.0) * 60 + sleep_stats.get("nap_hours", 0.0) * 60},
             "cumulative": prev_cumulative,
-            "narrative": "", "top_apps": [], "git_commits": [],
+            "narrative": empty_narrative, "top_apps": [], "git_commits": [],
             "important_notifications": [], "browser_visits": [],
-            "consumption_items": [], "patterns": [], "raw_stats": {},
+            "consumption_items": [], "patterns": [],
+            "raw_stats": {"sleep_hours": sleep_stats.get("sleep_hours", 0.0), "nap_hours": sleep_stats.get("nap_hours", 0.0),
+                          "idle_segments": sleep_stats.get("idle_segments", [])},
         }
         msg = Message(
             msg_id=str(uuid.uuid4()), msg_type=MsgType.EVENT, sender=Sender.SERVER,
@@ -129,7 +141,7 @@ async def gen_hour(date_str: str, hour: int, store: EventStore,
         events=signal, hour=hour, date_str=date_str,
         window_start=start_utc, window_end=end_utc,
         prev_blocks=prev_blocks, signal_count=total, noise_count=noise_count,
-        sleep_stats=await _compute_sleep_stats(store, config, start_utc, end_utc),
+        sleep_stats=sleep_stats,
     )
 
     if result is None:
