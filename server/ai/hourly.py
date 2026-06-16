@@ -330,6 +330,16 @@ def _build_grouped_prompt(
     if hourly_stats['steps_delta'] > 100:
         sys_hints.append(f"- [移动中] 步数增量 {hourly_stats['steps_delta']}")
 
+    # Detect potential nap/rest: lock screen / screen_off followed by no unlock in this hour
+    has_lock_no_unlock = False
+    for e in events:
+        if e.get("event_type") in ("desktop.system.lock", "android.device.screen_off"):
+            has_lock_no_unlock = True
+        elif e.get("event_type") in ("desktop.system.unlock", "android.device.screen_on", "android.device.unlock"):
+            has_lock_no_unlock = False
+    if has_lock_no_unlock:
+        sys_hints.append(f"- [潜在休息] 检测到锁屏/熄屏后无唤醒事件，可能是午休或小憩")
+
     if sys_hints:
         parts.append("## 🔗 关键行为聚类 (系统聚合特征，供你推导)")
         parts.extend(sys_hints)
