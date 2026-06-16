@@ -405,6 +405,62 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* ─── Card Detail (expanded) ────────────────── */
+
+.detail-sub {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-top: 4px;
+  padding: 0 2px;
+}
+
+.detail-list {
+  margin-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 6px;
+}
+
+.detail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--text-secondary);
+  transition: background var(--transition-fast);
+}
+.detail-item:hover { background: var(--bg-hover); }
+.detail-item .re-icon { font-size: 14px; flex-shrink: 0; width: 18px; text-align: center; }
+.detail-item .re-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-item .re-time {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.hour-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  width: 36px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.re-section {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.3px;
+  padding: 8px 4px 4px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 /* ─── Insights ───────────────────────────────── */
 
 .insight-card {

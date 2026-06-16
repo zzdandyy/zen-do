@@ -438,7 +438,16 @@ async def get_overview(user_id: str, date: str | None = None):
 
         if latest_hourly and latest_hourly.get("cumulative"):
             cum = latest_hourly["cumulative"]
-            raw_st = latest_hourly.get("raw_stats", {}) or {}
+            # Aggregate consumption from all hourly blocks
+            all_consumption = []
+            for row in hourly_rows:
+                if row.get("event_type") == "ai.stats.hourly":
+                    raw = row.get("raw_data", "{}")
+                    if isinstance(raw, str):
+                        try: raw = json.loads(raw)
+                        except Exception: continue
+                    if raw.get("date") == target_date:
+                        all_consumption.extend(raw.get("consumption_items", []))
             card_stats = {
                 "steps": cum.get("steps", 0),
                 "coding_minutes": cum.get("coding_minutes", 0),
@@ -446,6 +455,9 @@ async def get_overview(user_id: str, date: str | None = None):
                 "screen_minutes": cum.get("screen_minutes", 0),
                 "notification_count": cum.get("notification_count", 0),
                 "sleep_hours": sleep_stats.get("sleep_hours", 0.0),
+                "nap_hours": sleep_stats.get("nap_hours", 0.0),
+                "idle_segments": sleep_stats.get("idle_segments", []),
+                "consumption_items": all_consumption,
             }
         else:
             card_stats = {"steps": 0, "coding_minutes": 0, "total_spent": 0.0,

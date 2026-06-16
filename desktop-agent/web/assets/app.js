@@ -197,6 +197,7 @@
     const detail = D('cardDetail');
     if (detail.dataset.activeKey === key) { detail.style.display = 'none'; detail.dataset.activeKey = ''; return; }
     const stats = state.dailyData?.stats || {};
+    const blocks = state.hourlyBlocks || [];
     const cardDefs = {
       steps: {label:'步数', unit:'步', value: stats.steps || 0},
       coding_minutes: {label:'编码', unit:'', value: fmtMin(stats.coding_minutes)},
@@ -209,9 +210,167 @@
     if (!c) return;
     detail.dataset.activeKey = key; detail.style.display = 'block';
     const iconName = CARD_ICONS[key] || 'help-circle';
+    let body = '';
+
+    // ── Sleep detail ──
+    if (key === 'sleep_hours') {
+      const segments = stats.idle_segments || [];
+      const napHours = stats.nap_hours || 0;
+      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
+      if (napHours > 0) {
+        body += '<div class="detail-sub">午睡 ' + napHours.toFixed(1) + ' 小时</div>';
+      }
+      if (segments.length) {
+        body += '<div class="detail-list">';
+        segments.forEach(s => {
+          const icon = s.type === 'sleep' ? 'moon' : 'sun';
+          const conf = s.confidence === 'high' ? '◆' : s.confidence === 'medium' ? '◇' : '○';
+          body += '<div class="detail-item">' + iconEl(icon, 're-icon') +
+            '<span class="re-title">' + conf + ' ' + esc(s.start) + ' — ' + esc(s.end) + '</span>' +
+            '<span class="re-time">' + fmtMin(s.duration_minutes) + '</span></div>';
+        });
+        body += '</div>';
+      } else {
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无睡眠数据</div>';
+      }
+    }
+
+    // ── Steps detail ──
+    else if (key === 'steps') {
+      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
+      if (blocks.length) {
+        let html = '<div class="detail-list">';
+        let hasSteps = false;
+        blocks.forEach(b => {
+          const sd = (b.hourly && b.hourly.steps_delta) || 0;
+          if (sd > 0) { hasSteps = true; }
+          const bar = sd > 0 ? '<span style="color:var(--amber);font-weight:700">' + sd + '</span>' : '—';
+          html += '<div class="detail-item">' +
+            '<span class="hour-label">' + String(b.hour).padStart(2,'0') + ':00</span>' +
+            '<span class="re-title">' + bar + ' 步</span>' +
+            (b.narrative ? '<span class="re-time" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(b.narrative) + '</span>' : '') +
+            '</div>';
+        });
+        html += '</div>';
+        if (!hasSteps) html += '<div class="empty-hint" style="padding:12px;font-size:13px">今天还没有步数</div>';
+        body += html;
+      } else {
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
+      }
+    }
+
+    // ── Coding detail ──
+    else if (key === 'coding_minutes') {
+      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + (stats.coding_minutes >= 60 ? 'h' : '') + '</span></div>';
+      if (blocks.length) {
+        let html = '<div class="detail-list">';
+        let allCommits = [];
+        blocks.forEach(b => {
+          const cm = (b.hourly && b.hourly.coding_minutes) || 0;
+          const bar = cm > 0 ? '<span style="color:var(--purple);font-weight:700">' + fmtMin(cm) + '</span>' : '—';
+          html += '<div class="detail-item">' +
+            '<span class="hour-label">' + String(b.hour).padStart(2,'0') + ':00</span>' +
+            '<span class="re-title">' + bar + '</span>' +
+            (b.narrative ? '<span class="re-time" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(b.narrative) + '</span>' : '') +
+            '</div>';
+          if (b.git_commits && b.git_commits.length) {
+            allCommits = allCommits.concat(b.git_commits);
+          }
+        });
+        html += '</div>';
+        if (allCommits.length) {
+          html += '<div class="re-section">Git 提交 (' + allCommits.length + ')</div>';
+          allCommits.forEach(c => {
+            html += '<div class="detail-item">' + iconEl('git-commit', 're-icon') +
+              '<span class="re-title">' + esc(c.message || '') + '</span>' +
+              '<span class="re-time">' + esc(c.ts || '') + '</span></div>';
+          });
+        }
+        body += html;
+      } else {
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
+      }
+    }
+
+    // ── Screen detail ──
+    else if (key === 'screen_minutes') {
+      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + (stats.screen_minutes >= 60 ? 'h' : '') + '</span></div>';
+      if (blocks.length) {
+        let html = '<div class="detail-list">';
+        blocks.forEach(b => {
+          const sm = (b.hourly && b.hourly.screen_minutes) || 0;
+          const bar = sm > 0 ? '<span style="color:var(--text-primary);font-weight:600">' + fmtMin(sm) + '</span>' : '—';
+          html += '<div class="detail-item">' +
+            '<span class="hour-label">' + String(b.hour).padStart(2,'0') + ':00</span>' +
+            '<span class="re-title">' + bar + '</span>' +
+            '</div>';
+        });
+        html += '</div>';
+        body += html;
+      } else {
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
+      }
+    }
+
+    // ── Notification detail ──
+    else if (key === 'notification_count') {
+      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
+      if (blocks.length) {
+        let html = '<div class="detail-list">';
+        let allNotifs = [];
+        blocks.forEach(b => {
+          const nc = (b.hourly && b.hourly.notification_count) || 0;
+          const bar = nc > 0 ? '<span style="color:var(--text-primary);font-weight:600">' + nc + '</span>' : '—';
+          html += '<div class="detail-item">' +
+            '<span class="hour-label">' + String(b.hour).padStart(2,'0') + ':00</span>' +
+            '<span class="re-title">' + bar + ' 条</span>' +
+            '</div>';
+          if (b.important_notifications && b.important_notifications.length) {
+            allNotifs = allNotifs.concat(b.important_notifications);
+          }
+        });
+        html += '</div>';
+        if (allNotifs.length) {
+          html += '<div class="re-section">重要通知 (' + allNotifs.length + ')</div>';
+          allNotifs.forEach(n => {
+            html += '<div class="detail-item">' + iconEl('message-circle', 're-icon') +
+              '<span class="re-title">' + esc(n.app || '') + ': ' + esc(n.title || '') + '</span>' +
+              '<span class="re-time">' + esc(n.ts || '') + '</span></div>';
+          });
+        }
+        body += html;
+      } else {
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
+      }
+    }
+
+    // ── Spending detail ──
+    else if (key === 'total_spent') {
+      body = '<div class="card-detail-value">¥' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
+      let allItems = stats.consumption_items || [];
+      if (!allItems.length) {
+        // fallback: aggregate from hourly blocks
+        blocks.forEach(b => {
+          if (b.consumption_items && b.consumption_items.length) {
+            allItems = allItems.concat(b.consumption_items);
+          }
+        });
+      }
+      if (allItems.length) {
+        body += '<div class="detail-list">';
+        allItems.forEach(co => {
+          body += '<div class="detail-item">' + iconEl('shopping-cart', 're-icon') +
+            '<span class="re-title">' + esc(co.item || '消费') + '</span>' +
+            '<span class="re-time">¥' + (co.amount || 0) + ' ' + esc(co.ts || '') + '</span></div>';
+        });
+        body += '</div>';
+      } else {
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无消费记录</div>';
+      }
+    }
+
     detail.innerHTML =
-      '<div class="card-detail-header">' + iconEl(iconName, '') + ' ' + c.label + ' 详情</div>' +
-      '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
+      '<div class="card-detail-header">' + iconEl(iconName, '') + ' ' + c.label + ' 详情</div>' + body;
     if (window.lucide) lucide.createIcons();
   };
 
