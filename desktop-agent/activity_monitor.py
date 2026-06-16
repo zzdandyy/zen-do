@@ -100,66 +100,96 @@ class ActivityMonitor:
         self._running = False
 
 
+def _get_window_title_for_pid(pid: int) -> str | None:
+    """Get window title for the frontmost window of a given PID using CGWindowList."""
+    import ctypes
+    import ctypes.util
+
+    cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreGraphics") or
+                                  "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+    cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    cg.CFArrayGetCount.restype = ctypes.c_long
+    cg.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+    cg.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+    cg.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+    cg.CFDictionaryGetValue.restype = ctypes.c_void_p
+    cg.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    cg.CFStringGetCString.restype = ctypes.c_bool
+    cg.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+    cg.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cg.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cg.CFRelease.restype = None
+    cg.CFRelease.argtypes = [ctypes.c_void_p]
+    cg.CFGetTypeID.restype = ctypes.c_ulong
+    cg.CFGetTypeID.argtypes = [ctypes.c_void_p]
+    cg.CFStringGetTypeID.restype = ctypes.c_ulong
+    cg.CFNumberGetTypeID.restype = ctypes.c_ulong
+    cg.CFNumberGetValue.restype = ctypes.c_bool
+    cg.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
+    kCFStringEncodingUTF8 = 0x08000100
+    kCFNumberSInt32Type = 3
+
+    def _cfstring(d, key_bytes):
+        key = cg.CFStringCreateWithCString(None, key_bytes, kCFStringEncodingUTF8)
+        val = cg.CFDictionaryGetValue(d, key)
+        cg.CFRelease(key)
+        if val and cg.CFGetTypeID(val) == cg.CFStringGetTypeID():
+            buf = ctypes.create_string_buffer(256)
+            if cg.CFStringGetCString(val, buf, 256, kCFStringEncodingUTF8):
+                return buf.value.decode('utf-8', errors='replace')
+        return None
+
+    def _cfint(d, key_bytes):
+        key = cg.CFStringCreateWithCString(None, key_bytes, kCFStringEncodingUTF8)
+        val = cg.CFDictionaryGetValue(d, key)
+        cg.CFRelease(key)
+        if val and cg.CFGetTypeID(val) == cg.CFNumberGetTypeID():
+            n = ctypes.c_int32()
+            if cg.CFNumberGetValue(val, kCFNumberSInt32Type, ctypes.byref(n)):
+                return n.value
+        return None
+
+    arr = cg.CGWindowListCopyWindowInfo(0x10, 0)
+    if not arr:
+        return None
+    count = cg.CFArrayGetCount(arr)
+    for i in range(min(count, 50)):
+        d = cg.CFArrayGetValueAtIndex(arr, i)
+        layer = _cfint(d, b"kCGWindowLayer")
+        if layer is not None and layer != 0:
+            continue
+        owner_pid = _cfint(d, b"kCGWindowOwnerPID")
+        if owner_pid != pid:
+            continue
+        name = _cfstring(d, b"kCGWindowName")
+        cg.CFRelease(arr)
+        return name
+    cg.CFRelease(arr)
+    return None
+
+
 def _get_active_window() -> tuple[str | None, str | None]:
     """Return (app_name, window_title) for the frontmost window."""
     import platform
     system = platform.system()
 
     if system == "Darwin":
-        # Try CoreGraphics first (no permissions needed)
         try:
-            import ctypes
-            import ctypes.util
-            cg = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreGraphics") or
-                                          "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-            # CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)
-            # kCGWindowListOptionOnScreenOnly = 0, kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements = 0x10
-            cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
-            cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-            cg.CFArrayGetCount.restype = ctypes.c_long
-            cg.CFArrayGetCount.argtypes = [ctypes.c_void_p]
-            cg.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
-            cg.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
-            cg.CFDictionaryGetValue.restype = ctypes.c_void_p
-            cg.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-            cg.CFStringGetCString.restype = ctypes.c_bool
-            cg.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
-            cg.CFStringCreateWithCString.restype = ctypes.c_void_p
-            cg.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
-            cg.CFRelease.restype = None
-            cg.CFRelease.argtypes = [ctypes.c_void_p]
-            kCFStringEncodingUTF8 = 0x08000100
+            from AppKit import NSWorkspace
 
-            def cfstring_value(d, key_str):
-                key = cg.CFStringCreateWithCString(None, key_str.encode(), kCFStringEncodingUTF8)
-                val = cg.CFDictionaryGetValue(d, key)
-                cg.CFRelease(key)
-                if val:
-                    buf = ctypes.create_string_buffer(256)
-                    if cg.CFStringGetCString(val, buf, 256, kCFStringEncodingUTF8):
-                        return buf.value.decode('utf-8', errors='replace')
-                return None
+            workspace = NSWorkspace.sharedWorkspace()
+            front_app = workspace.frontmostApplication()
+            app_name = front_app.localizedName()
+            pid = front_app.processIdentifier()
 
-            # Options: on-screen windows only, excluding desktop elements
-            arr = cg.CGWindowListCopyWindowInfo(0x10, 0)
-            if arr:
-                count = cg.CFArrayGetCount(arr)
-                for i in range(min(count, 50)):
-                    d = cg.CFArrayGetValueAtIndex(arr, i)
-                    layer = cfstring_value(d, "kCGWindowLayer")
-                    if layer and int(layer) != 0:
-                        continue  # skip non-standard layer windows
-                    owner = cfstring_value(d, "kCGWindowOwnerName")
-                    name = cfstring_value(d, "kCGWindowName")
-                    # First on-screen window is the frontmost (CG returns in z-order)
-                    if owner:
-                        cg.CFRelease(arr)
-                        return owner, name or None
-                cg.CFRelease(arr)
-        except Exception:
-            pass
+            # Try CGWindowList for window title (filtered by frontmost app's PID)
+            title = _get_window_title_for_pid(pid)
+            return app_name, title
+        except Exception as e:
+            logger.warning(f"NSWorkspace failed: {e}")
 
-        # Fallback: osascript (requires permissions)
+        # Fallback: osascript (requires Accessibility permissions)
         try:
             script = (
                 'tell application "System Events" to set frontApp to '
