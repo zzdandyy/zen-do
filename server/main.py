@@ -697,6 +697,40 @@ async def serve_audio(user_id: str, filename: str):
     return FileResponse(filepath, media_type="audio/aac")
 
 
+# ── Delete events ──────────────────────────────────────────
+
+@app.delete("/events/{user_id}")
+async def delete_events(
+    user_id: str,
+    event_type: str,
+    date: str,
+    hour: int | None = None,
+):
+    """Delete AI-generated events for regeneration.
+
+    - event_type: ai.stats.hourly | ai.summary.daily
+    - date: YYYY-MM-DD
+    - hour: 0-23 (optional, only for ai.stats.hourly)
+    """
+    where = "user_id = ? AND event_type = ? AND json_extract(raw_data, '$.date') = ?"
+    params: list = [user_id, event_type, date]
+
+    if hour is not None:
+        where += " AND json_extract(raw_data, '$.hour') = ?"
+        params.append(hour)
+
+    sql = f"DELETE FROM events WHERE {where}"
+    result = await store.db.execute(sql, params)
+    await store.db.commit()
+    deleted = result.rowcount
+
+    # Invalidate cache if daily summary was deleted
+    if event_type == "ai.summary.daily":
+        summary_cache.invalidate("daily", date)
+
+    return {"deleted": deleted, "event_type": event_type, "date": date, "hour": hour}
+
+
 # ── WebSocket ────────────────────────────────────────────────
 
 @app.websocket("/ws/{user_id}/{device_type}")

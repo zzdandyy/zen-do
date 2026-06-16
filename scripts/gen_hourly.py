@@ -149,17 +149,13 @@ async def gen_hour(date_str: str, hour: int, store: EventStore,
         print(f"  ❌ AI call FAILED")
         return None
 
-    print(f"  ✅ narrative: '{result.narrative[:150]}'")
+    print(f"  ✅ narrative: '{result.narrative[:200]}'")
     print(f"     hourly: {json.dumps(result.hourly, ensure_ascii=False)}")
     print(f"     cumulative: {json.dumps(result.cumulative, ensure_ascii=False)}")
-    if result.consumption_items:
-        print(f"     🛒 consumption: {json.dumps(result.consumption_items, ensure_ascii=False)}")
     if result.important_notifications:
         print(f"     🔔 important ({len(result.important_notifications)}): {json.dumps(result.important_notifications[:3], ensure_ascii=False)}")
     if result.git_commits:
         print(f"     📝 git ({len(result.git_commits)}): {json.dumps(result.git_commits[:3], ensure_ascii=False)}")
-    if result.patterns:
-        print(f"     🔗 patterns: {json.dumps(result.patterns, ensure_ascii=False)}")
 
     data = hourly_result_to_dict(result)
     event_ts = start_utc  # Use hour's UTC time

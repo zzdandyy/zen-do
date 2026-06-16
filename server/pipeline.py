@@ -64,6 +64,9 @@ DAILY_OVERVIEW_PROMPT = """你是 Zendo，用户的私人数据助理。根据�
   "sleep_periods": [
     {"start": "HH:MM", "end": "HH:MM", "type": "sleep|nap", "confidence": "high|medium|low"}
   ],
+  "consumption_items": [
+    {"ts": "HH:MM", "item": "商品/服务名", "amount": 12.50}
+  ],
   "insights": [
     {"type": "health|work|consumption|anomaly|achievement", "level": "info|warning|praise", "title": "≤20字", "detail": "≤50字"}
   ]
@@ -74,6 +77,10 @@ DAILY_OVERVIEW_PROMPT = """你是 Zendo，用户的私人数据助理。根据�
 从事件时间线中识别睡眠和午休。判断依据：屏幕熄灭/锁屏的连续时长、步数是否为零、环境光亮度。
 
 **只有连续 30 分钟以上的熄屏/锁屏才可能是 nap 或 sleep。** 不到 30 分钟的间隙只是离开电脑，不算睡眠。夜间 >4h → sleep。午间 30min-3h → nap。不满足时长条件的一律不放入 sleep_periods。
+
+### consumption_items
+
+从全天通知中提取消费记录。只看那些明确写了金额的支付通知（微信支付、美团订单、滴滴行程等）。amount 必须是通知里明确写的数字。没有就空数组。不要推测金额。
 
 ### 要求
 
@@ -307,7 +314,6 @@ def _build_daily_data_prompt(target_date: str, blocks: list[dict], events: list[
     prompt_parts.append(f"- 步数: {cumulative.get('steps', 0)}")
     prompt_parts.append(f"- 编码: {cumulative.get('coding_minutes', 0):.1f}min")
     prompt_parts.append(f"- 屏幕: {cumulative.get('screen_minutes', 0):.1f}min")
-    prompt_parts.append(f"- 消费: ¥{cumulative.get('total_spent', 0):.2f}")
     prompt_parts.append(f"- 通知: {cumulative.get('notification_count', 0)}条")
     prompt_parts.append(f"- Git: {cumulative.get('git_commits', 0)}次提交")
     prompt_parts.append(f"- 休息: {cumulative.get('rest_minutes', 0):.0f}min")
@@ -325,15 +331,6 @@ def _build_daily_data_prompt(target_date: str, blocks: list[dict], events: list[
         prompt_parts.append(f"- 浏览器: {b_str}")
     prompt_parts.append("")
 
-    # ── Patterns ──
-    all_patterns = []
-    for blk in blocks:
-        all_patterns.extend(blk.get("patterns", []))
-    if all_patterns:
-        prompt_parts.append("## 检测到的行为模式")
-        for p in all_patterns:
-            prompt_parts.append(f"- {p.get('start', '?')}-{p.get('end', '?')} [{p.get('type', '?')}] {p.get('description', '')}")
-        prompt_parts.append("")
 
     # ── Hourly narratives + attachments ──
     prompt_parts.append("## 每小时叙述")
@@ -356,9 +353,6 @@ def _build_daily_data_prompt(target_date: str, blocks: list[dict], events: list[
         notifs = blk.get("important_notifications", [])
         for n in notifs:
             prompt_parts.append(f"    [通知] {n.get('ts', '?')} {n.get('app', '')}: {n.get('title', '')}")
-        consumed = blk.get("consumption_items", [])
-        for co in consumed:
-            prompt_parts.append(f"    [消费] {co.get('ts', '?')} {co.get('item', '')} ¥{co.get('amount', 0)}")
         prompt_parts.append("")
 
     return "\n".join(prompt_parts)
@@ -404,14 +398,11 @@ async def _generate_daily_from_hourly(
     # Build shared data prompt (includes raw event timeline)
     data_prompt = _build_daily_data_prompt(target_date, blocks, raw_events)
 
-    # Stats & patterns for final result
+    # Stats for final result
     last_block = blocks[-1]
     raw_stats = last_block.get("raw_stats", {})
     cumulative = last_block.get("cumulative", {})
     final_stats = {**raw_stats, **cumulative}
-    all_patterns = []
-    for blk in blocks:
-        all_patterns.extend(blk.get("patterns", []))
 
     # ── Two concurrent AI calls ──
     summary_text = None
@@ -468,6 +459,11 @@ async def _generate_daily_from_hourly(
     final_stats["sleep_hours"] = round(sleep_hours, 1)
     final_stats["nap_hours"] = round(nap_hours, 1)
 
+    # Compute consumption from LLM-extracted items
+    consumption_items = overview_result.get("consumption_items", []) if isinstance(overview_result, dict) else []
+    final_stats["total_spent"] = sum(c.get("amount", 0) for c in consumption_items)
+    final_stats["consumption_items"] = consumption_items
+
     # Build unified result
     overview = overview_result.get("overview") if isinstance(overview_result, dict) else None
     insights = overview_result.get("insights", []) if isinstance(overview_result, dict) else []
@@ -482,7 +478,6 @@ async def _generate_daily_from_hourly(
         "sleep_periods": sleep_periods,
         "event_count": sum(b.get("event_count", 0) for b in blocks),
         "noise_count": sum(b.get("noise_count", 0) for b in blocks),
-        "patterns": all_patterns,
     }
 
     # Store in DB

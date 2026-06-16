@@ -218,7 +218,6 @@ class EventPreprocessor:
         self._last_dnd_mode = ""
         self._clipboard_buckets.clear()
         self._notification_removed_buckets.clear()
-        self._browser_idle_buckets.clear()
 
     def _keep_system_stats(self, e: dict) -> bool:
         """Keep at most 1 system.stats per 5-minute window."""
@@ -280,11 +279,7 @@ class EventPreprocessor:
         return True
 
     def _keep_foreground(self, e: dict) -> bool:
-        """Merge consecutive same-app foreground events within 5-min window."""
-        bucket = self._minute_bucket(e.get("timestamp", ""))
-        if bucket in self._foreground_windows:
-            return False
-        self._foreground_windows[bucket] = True
+        """Always keep foreground events — each carries duration_s data."""
         return True
 
     def _keep_brightness(self, e: dict) -> bool:
@@ -313,15 +308,11 @@ class EventPreprocessor:
         return True
 
     def _keep_browser_idle(self, e: dict) -> bool:
-        """Keep at most 1 browser idle event per 5-minute window."""
-        bucket = self._minute_bucket(e.get("timestamp", ""))
-        if bucket in self._browser_idle_buckets:
-            return False
-        self._browser_idle_buckets[bucket] = True
+        """Always keep — state changes matter for activity detection."""
         return True
 
     def _keep_clipboard(self, e: dict) -> bool:
-        """Dedup clipboard copies with same content within 5-minute window."""
+        """Only dedup when same content appears multiple times in 5 min."""
         raw = parse_raw(e)
         preview = raw.get("text_preview", "")[:80]
         bucket = self._minute_bucket(e.get("timestamp", ""))

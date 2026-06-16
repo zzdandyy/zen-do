@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 
-from ai.client import call_llm_json
+from ai.client import call_llm
 from ai.utils import local_time, local_date, parse_raw, LOCAL_TZ
 from stats import compute_stats
 
@@ -28,7 +28,7 @@ _IMPORTANT_APPS = [
 
 _IMPORTANT_CONTENT = [
     '验证码', '支付', '¥', '￥', '快递', '航班',
-    '医院', '挂号', '会议', '开会', '提醒', '报销', '面试',
+    '医院', '挂号', '会议', '开会', '报销', '面试',
     'offer', '合同', '账单', '还款', '出差', '请假',
 ]
 
@@ -61,28 +61,20 @@ def _grade_notification(app: str, title: str, text: str) -> str:
 
 # ── System Prompt ────────────────────────────────────────────
 
-HOURLY_SYSTEM_PROMPT = """你是用户的私人数据助理。根据用户过去一小时内手机+电脑的结构化数据，以及前 1-2 小时上下文，用 1-2 句中文概括本小时的活动节奏。
+HOURLY_SYSTEM_PROMPT = """你是用户的私人数据助理。根据用户过去一小时内手机+电脑的结构化数据，以及前 1-2 小时上下文，用中文概括本小时的活动节奏。
 
-输出严格 JSON:
-
-{
-  "narrative": "1-2 句中文",
-  "patterns": [
-    {"type": "nap|commute|exercise|work_session|fragmented", "start": "HH:MM", "end": "HH:MM", "description": "简述"}
-  ],
-  "consumption_items": [
-    {"ts": "HH:MM", "item": "商品/服务名", "amount": 12.50}
-  ]
-}
-
-consumption_items 从通知中提取消费记录，只看明确写了金额的支付通知。没有就空数组。
+只输出纯文本，不要 JSON、不要代码块。控制在 2-4 句话，不要写成长文。不要跟用户对话（"你该起了""差不多该起床了"之类）。
 
 ## 原则
 
-- 用口语化的中文，像在跟朋友说话。不要写诗，不要搞文学修辞
+- 口语化，像在跟朋友说话。不要写诗，不要文学修辞
+- 读上小时上下文，从这里接着讲。不重复前面已经说过的事。不要让每个小时看起来像第一篇
 - 归纳行为，不罗列事件。把 App 切换、步数变化、屏幕开关串成一句话，而不是逐条报
 - 做合理推断：步数+音乐 → 可能在通勤。Git 提交+VS Code → 在编码
-- 不做无依据的脑补：传感器数据（电池、亮度、光线）是被动上报，不代表用户在操作手机。只有 screen_on/unlock/usage.foreground 才说明在用手机。没有这些事件 → 不要说"刷手机""看手机"
+- 传感器是被动上报，不表示用户在操作。没有 screen_on/unlock 就不能说"刷手机"
+- 通知到达 ≠ 用户看到了。一条推送不代表"被打断""被吸引"
+- "8:00 即将响铃"是提前提醒，不代表闹钟在那一刻响了。只看到闹钟正在响铃的通知才能说闹钟响了
+- 行为和时间有关联但不是必然的。傍晚熄屏可能是去吃饭、出门，不等于准备休息
 - 叙事不要报数字。数值汇总表里已经有精确数据，叙事讲行为
 
 ## 用户画像
@@ -155,7 +147,7 @@ def _build_grouped_prompt(
     """Build the new grouped-dimension prompt for hourly AI analysis."""
 
     parts = []
-    parts.append(f"时间窗口: {date_str} {hour:02d}:00-{hour:02d}:59 (北京时间)")
+    parts.append(f"时间窗口: {date_str} {hour:02d}:00-{hour:02d}:59 (北京时间), 当前约 {hour+1:02d}:00")
     parts.append(f"事件: {event_count} 条")
     parts.append("")
 
@@ -190,8 +182,6 @@ def _build_grouped_prompt(
         for n in important_notifications:
             parts.append(f"  {n['ts']} {n['app']}: {n['title']}" + (f" | {n['text']}" if n.get('text') else ""))
         parts.append("")
-    parts.append("请从通知中提取消费记录，放入 consumption_items 数组。没有消费就返回空数组。")
-    parts.append("")
 
     # ── Desktop ──
     parts.append("## 💻 桌面")
@@ -246,7 +236,7 @@ def _build_grouped_prompt(
         parts.append(f"  上小时累计: {json.dumps(prev.get('cumulative', {}), ensure_ascii=False)}")
         parts.append("")
 
-    parts.append("请基于事件时间线理解活动顺序，用数值汇总核对，生成本小时的 JSON (只输出 narrative + patterns)。")
+    parts.append("请基于事件时间线理解活动顺序，用数值汇总核对，生成中文概括。")
 
     return "\n".join(parts)
 
@@ -696,20 +686,14 @@ async def generate_hourly_stats(
     )
 
     try:
-        result = await call_llm_json(
+        narrative = await call_llm(
             prompt,
             system=HOURLY_SYSTEM_PROMPT,
         )
+        narrative = narrative.strip()
     except Exception as e:
         logger.error(f"Hourly AI call failed for {date_str} H{hour}: {e}")
         return None
-
-    # Read consumption from LLM output
-    llm_consumption = result.get("consumption_items", [])
-    raw_stats["total_spent"] = sum(c.get("amount", 0) for c in llm_consumption)
-    hourly_stats["spent"] = raw_stats["total_spent"]
-    # Recompute cumulative total_spent with LLM-extracted value
-    cumulative["total_spent"] = round(prev_cumulative.get("total_spent", 0.0) + hourly_stats["spent"], 2)
 
     return HourlyResult(
         date=date_str,
@@ -718,16 +702,16 @@ async def generate_hourly_stats(
         window_end=window_end,
         event_count=signal_count,
         noise_count=noise_count,
-        hourly=hourly_stats,                                # Phase 3: Python computed
-        cumulative=cumulative,                              # Phase 3: Python computed
-        narrative=result.get("narrative", ""),
+        hourly=hourly_stats,
+        cumulative=cumulative,
+        narrative=narrative,
         top_apps=top_apps,
-        git_commits=git_commits,                            # Phase 3: Python extracted
-        important_notifications=important_notifications,     # Phase 2: Python graded
-        browser_visits=browser_visits,                       # Phase 3: Python extracted
-        consumption_items=llm_consumption,                    # LLM extracted
-        patterns=result.get("patterns", []),
-        raw_stats=raw_stats,                                    # with sleep/total_spent overrides above
+        git_commits=git_commits,
+        important_notifications=important_notifications,
+        browser_visits=browser_visits,
+        consumption_items=[],          # moved to daily overview LLM
+        patterns=[],                    # moved to daily LLM's own analysis
+        raw_stats=raw_stats,
     )
 
 
