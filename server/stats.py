@@ -58,6 +58,8 @@ def compute_stats(events: list[dict]) -> dict:
 
     # Intermediate accumulators
     foreground_apps: dict[str, int] = defaultdict(int)  # package_name → seconds
+    file_edit_count = 0
+    file_edit_times: list[datetime] = []
     browser_urls: dict[str, int] = defaultdict(int)       # domain → seconds
     activity_counts: dict[str, int] = defaultdict(int)
     notification_by_app: dict[str, int] = defaultdict(int)
@@ -171,6 +173,16 @@ def compute_stats(events: list[dict]) -> dict:
         elif event_type in ("desktop.git.commit", "desktop.git.merge"):
             stats["git_commits"] += 1
 
+        # ── File edits (fallback for coding time) ──
+        elif event_type == "desktop.file.edit":
+            file_edit_count += 1
+            if ts:
+                try:
+                    t = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                    file_edit_times.append(t)
+                except (ValueError, TypeError):
+                    pass
+
         # ── Browser visits ──
         elif event_type == "desktop.browser.visit":
             dur_ms = raw.get("duration_ms", 0)
@@ -272,6 +284,16 @@ def compute_stats(events: list[dict]) -> dict:
     # Steps: use delta (max - min) since step counter is cumulative since boot
     if step_min is not None and step_max > step_min:
         stats["steps"] = step_max - step_min
+
+    # Fallback: estimate coding time from file edits when no foreground data
+    if stats["coding_minutes"] == 0 and file_edit_count > 0:
+        if file_edit_times and len(file_edit_times) >= 2:
+            file_edit_times.sort()
+            span_min = (file_edit_times[-1] - file_edit_times[0]).total_seconds() / 60
+            stats["coding_minutes"] = max(int(span_min), 1)  # at least 1 min, cap at hour limit
+        else:
+            # Rough estimate: ~2 min per batch
+            stats["coding_minutes"] = min(file_edit_count * 2, 60)
 
     return stats
 

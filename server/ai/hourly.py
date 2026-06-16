@@ -7,6 +7,7 @@ Replaces ai.summary.interval entirely.
 
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
@@ -17,49 +18,145 @@ from stats import compute_stats
 
 logger = logging.getLogger(__name__)
 
+# ── Consumption extraction (Phase 1) ──────────────────────────
+
+# Amount patterns — ordered by specificity
+_AMOUNT_PATTERNS = [
+    (re.compile(r'¥\s*(\d+(?:\.\d{1,2})?)'), 1),       # ¥22.00
+    (re.compile(r'￥\s*(\d+(?:\.\d{1,2})?)'), 1),       # ￥22.00
+    (re.compile(r'(\d+(?:\.\d{1,2})?)\s*元'), 1),        # 22元
+]
+
+_APP_WORDS = [
+    '微信', '美团', '饿了么', '淘宝', '京东', '拼多多', '滴滴',
+    '星巴克', '麦当劳', '肯德基', '瑞幸',
+    '支付宝', 'alipay', '云闪付', 'Apple Pay',
+]
+
+_ACTION_WORDS = ['支付', '付款', '扣款', '账单', '消费', '交易成功', '¥', '￥']
+
+# ── Notification grading (Phase 2) ────────────────────────────
+
+_IMPORTANT_APPS = [
+    '银行', '支付', '支付宝', 'alipay',
+    '闹钟', '时钟', '日历', '天气',
+    '滴滴', '铁路12306', '航旅', '航班',
+    '企业微信', '钉钉', '飞书', 'teams',
+]
+
+_IMPORTANT_CONTENT = [
+    '验证码', '支付', '¥', '￥', '快递', '航班',
+    '医院', '挂号', '会议', '开会', '提醒', '报销', '面试',
+    'offer', '合同', '账单', '还款', '出差', '请假',
+]
+
+_ENTERTAINMENT_APPS = [
+    'bilibili', 'B站', '抖音', '小红书', '微博', '知乎',
+    '快手', '腾讯视频', '爱奇艺', '优酷',
+    '斗鱼', '虎牙', '头条', '今日头条',
+]
+
+
+def _grade_notification(app: str, title: str, text: str) -> str:
+    """Grade a notification: 'important', 'entertainment', or 'normal'.
+
+    Important: app in IMPORTANT_APPS or content matches IMPORTANT_CONTENT.
+    Entertainment: app in ENTERTAINMENT_APPS.
+    Normal: everything else (including unknown WeChat messages).
+    """
+    combined = f"{title} {text}"
+    # Check important content first (catches payments across any app)
+    if any(w in combined for w in _IMPORTANT_CONTENT):
+        return 'important'
+    # Check important apps
+    if any(w.lower() in app.lower() for w in _IMPORTANT_APPS):
+        return 'important'
+    # Check entertainment
+    if any(w.lower() in app.lower() for w in _ENTERTAINMENT_APPS):
+        return 'entertainment'
+    return 'normal'
+
+
+def _extract_consumption(app_name: str, title: str, text: str) -> dict | None:
+    """Try to extract consumption info from a notification.
+
+    Returns:
+        {"item": str, "amount": float} — confirmed with amount
+        {"item": str, "amount": None} — ambiguous, needs flash fallback
+        None — not consumption-related
+    """
+    combined = f"{app_name} {title} {text}"
+
+    # Must hit both app words and action words
+    hit_app = any(w in combined for w in _APP_WORDS)
+    hit_action = any(w in combined for w in _ACTION_WORDS)
+    if not (hit_app and hit_action):
+        return None
+
+    # Try amount extraction
+    for pattern, group_idx in _AMOUNT_PATTERNS:
+        m = pattern.search(combined)
+        if m:
+            try:
+                amount = float(m.group(group_idx))
+                # Build item name from the best available field
+                item = title.strip() or text.strip()[:40] or app_name
+                # Strip common suffixes
+                for suffix in [' - 支付', ' 支付', ' - 付款', ' 付款']:
+                    item = item.replace(suffix, '')
+                return {"item": item, "amount": amount}
+            except (ValueError, IndexError):
+                pass
+
+    # Hit keywords but no amount → flash fallback
+    item = title.strip() or text.strip()[:40] or app_name
+    return {"item": item, "amount": None}  # None means "needs flash"
+
+
+async def _batch_resolve_consumption(pending: list[dict]) -> list[dict]:
+    """Resolve ambiguous consumption items via a single flash call."""
+    if not pending:
+        return []
+
+    items_text = "\n".join(
+        f"{i+1}. {item['app']}: {item['title']}"
+        for i, item in enumerate(pending)
+    )
+    prompt = (
+        "以下是几条可能涉及消费的通知，请提取消费信息:\n\n"
+        f"{items_text}\n\n"
+        '请输出 JSON: [{"item": "商品/服务名", "amount": 金额, "index": 序号}]，'
+        '无金额或非消费的填 amount: 0'
+    )
+
+    try:
+        from ai.client import FAST_MODEL
+        result = await call_llm_json(
+            prompt,
+            system="你是消费数据提取工具。只输出 JSON，不要任何解释。",
+            model=FAST_MODEL,
+            max_tokens=256,
+        )
+        # Filter out items with amount 0 or missing amount
+        return [
+            {"item": r.get("item", ""), "amount": r["amount"]}
+            for r in result
+            if r.get("amount", 0) > 0
+        ]
+    except Exception as e:
+        logger.warning(f"Batch flash consumption failed: {e}")
+        return []
+
 # ── System Prompt ────────────────────────────────────────────
 
-HOURLY_SYSTEM_PROMPT = """你是 Zendo 个人数据助手。你会收到用户过去一小时内的手机+电脑行为事件，以及前 1-2 小时的统计作为上下文。
+HOURLY_SYSTEM_PROMPT = """你是 Zendo 个人数据助手。你会收到用户过去一小时内手机+电脑的**结构化行为摘要**（非原始事件流），以及前 1-2 小时的叙述作为上下文。
 
 请输出严格 JSON（不要 Markdown 代码块）:
 
 {
-  "narrative": "1-2 句中文，说清楚这个小时主要在做什么，有什么变化。跨小时的活动要体现连续性——如果前一个小时在写代码，本小时继续写，就说'继续xxx'",
-  "hourly": {
-    "steps_delta": 0,
-    "coding_minutes": 0,
-    "git_commits": 0,
-    "notification_count": 0,
-    "spent": 0.0,
-    "screen_minutes": 0,
-    "rest_minutes": 0
-  },
-  "cumulative": {
-    "steps": 0,
-    "coding_minutes": 0,
-    "git_commits": 0,
-    "notification_count": 0,
-    "total_spent": 0.0,
-    "screen_minutes": 0,
-    "rest_minutes": 0
-  },
-  "top_apps": [
-    {"name": "应用名", "minutes": 0}
-  ],
-  "git_commits": [
-    {"ts": "HH:MM", "repo": "仓库名", "message": "commit message", "diff": "+N -M"}
-  ],
-  "important_notifications": [
-    {"ts": "HH:MM", "app": "应用名", "title": "通知标题", "text": "通知内容"}
-  ],
-  "browser_visits": [
-    {"ts": "HH:MM", "domain": "域名", "title": "页面标题"}
-  ],
-  "consumption_items": [
-    {"ts": "HH:MM", "item": "商品/服务", "amount": 0.0, "category": "food/transport/shopping/entertainment/other"}
-  ],
+  "narrative": "1-2 句中文，推演本小时用户的核心状态。注意跨小时连续性——如果前小时在做某事且本小时继续，体现'继续/仍然'",
   "patterns": [
-    {"type": "nap|commute|exercise|work_session", "start": "HH:MM", "end": "HH:MM", "description": "简述"}
+    {"type": "nap|commute|exercise|work_session|fragmented", "start": "HH:MM", "end": "HH:MM", "description": "简述"}
   ]
 }
 
@@ -68,47 +165,177 @@ HOURLY_SYSTEM_PROMPT = """你是 Zendo 个人数据助手。你会收到用户�
 - 桌面端用 VS Code / Terminal 写代码
 - 手机日常：微信、B站、抖音、美团、浏览器
 
-## 输入说明
-你会收到:
-1. 本小时时间窗口内的原始事件（已过滤噪声，按时间排列，每条带有 HH:MM 前缀）
-2. 前 1-2 小时的统计块（包含 narrative + hourly + cumulative 数字 + 事件列表）
-3. 上小时的 cumulative 数字
+## 所有时间是北京时间 (UTC+8)
 
-## 事件类型参考
+## 分析维度
+1. **注意力质量**: 深度心流 / 正常工作 / 碎片化（高频通知打断）
+2. **能量流向**: 体力消耗（步数）、脑力产出（代码/文档）、休息恢复
+3. **状态转换**: 与上小时相比是否发生场景切换（工作→休息、居家→通勤）
 
-[设备] 屏幕亮起 / 屏幕关闭 / 解锁 / 电量 N% 充电中/放电中 / 接通电源 / 断开电源
-[亮度] N% (自动/手动)
-[勿扰] 全部通知 / 优先打扰 / 勿扰 / 仅闹钟
-[网络] WiFi 连接/断开 (SSID) / 蓝牙连接/断开 (设备名) / 耳机插入/拔出
-[步数] 累计 N
-[活动] 活动类型 (静止/步行/跑步/骑行/车载) 置信度 N% 持续 Ns
-[位置] (lat, lng) 静止/移动中 Nm/s 精度 Nm
-[环境] 光照 N lux
-[使用] 前台App N 类别 N 上一app使用 Ns
-[通知] 应用名: 通知标题 — 注意提取支付/银行/闹钟/天气等重要通知
-[媒体] 播放状态 曲目
-[截图] 新截图 (尺寸)
-[通话] 类型 联系人 时长
-[短信] 类型 号码: 内容
-[git] 仓库: commit message (diff统计)
-[终端] 命令
-[文件] 编辑了 N 个文件 (扩展名)
-[活跃] 前台App 窗口标题 停留 Ns
-[浏览器] 页面标题/URL
-[锁屏/解锁] 电脑锁屏/解锁
-[系统] CPU N% 内存 N%
-[消费] 商品 ¥金额 类别
-[voice] 语音转录文本
+## 关联规则
+- DND勿扰 + 步数0 + 编码app持续前台 + git提交 → 深度心流
+- 步数↑ + WiFi切换 → 通勤/外出
+- 高频解锁 + 前台app频繁切换 (<1分钟停留) → 碎片化/信息焦虑
+- 连续熄屏 > 30min + 环境光暗 + 步数0 → 睡眠/休息
+- 勿扰模式 = 专注或睡觉
 
-## 规则
-- 通知中出现支付/银行/美团/饿了么/闹钟/天气等请提取到 important_notifications
-- 通知标题如果包含"支付"或"¥"，请分析消费金额和商品，写入 consumption_items
-- 如果检测到连续息屏 > 15 分钟且环境光很暗，标记为 rest
-- 如果步数持续增加 + WiFi 切换，标记为 commute
-- 上下文连续性：如果前一个小时在做某事，本小时继续，请在 narrative 中体现
-- **步数计算规则（重要）**：事件中的"累计 N"是手机传感器开机以来的累计值，不会在午夜清零。hours_delta = 本小时最后累计 - 本小时第一累计（保留正数，负数为-1视为0）。cumulative.steps 必须从当天 0 点开始算，不能用传感器累计值。如果前一个小时是前一天 23 点，cumulative 必须清零重新开始。
-- **cumulative 计算**：cumulative = 上小时 cumulative + 本小时 hourly 增量。如果是当天第一个小时，上小时 cumulative 视为 0。
-- 所有时间是北京时间 (UTC+8)"""
+## 输出要求
+- narrative 直接描述状态，禁止罗列具体通知内容
+- 不要出现"据统计"、"数据表明"等废话
+- patterns 只输出你判断的，不要复述系统预判（那些是给你参考的）
+- 如果本小时没有明显的模式，patterns 可以为空数组"""
+
+
+# ── Data extraction helpers (Phase 3) ──────────────────────────
+
+def _extract_git_commits(events: list[dict]) -> list[dict]:
+    """Extract git commits directly from raw events (no LLM needed)."""
+    commits = []
+    for e in events:
+        if e.get("event_type") not in ("desktop.git.commit", "desktop.git.merge"):
+            continue
+        raw = parse_raw(e)
+        ts = local_time(e.get("timestamp", ""))
+        repo = (raw.get("repo", "") or "").split("/")[-1]
+        commits.append({
+            "ts": ts,
+            "repo": repo,
+            "message": raw.get("message", "")[:200],
+            "diff": raw.get("diff_stat", ""),
+        })
+    return commits
+
+
+def _extract_browser_visits(events: list[dict]) -> list[dict]:
+    """Extract browser visits directly from raw events (no LLM needed)."""
+    visits = []
+    for e in events:
+        if e.get("event_type") != "desktop.browser.visit":
+            continue
+        raw = parse_raw(e)
+        ts = local_time(e.get("timestamp", ""))
+        url = raw.get("url", "")
+        domain = ""
+        try:
+            from urllib.parse import urlparse
+            host = urlparse(url).hostname or ""
+            if host.startswith("www."):
+                host = host[4:]
+            domain = host
+        except Exception:
+            pass
+        visits.append({
+            "ts": ts,
+            "domain": domain,
+            "title": (raw.get("title", "") or "")[:120],
+        })
+    return visits
+
+
+def _build_grouped_prompt(
+    date_str: str,
+    hour: int,
+    event_count: int,
+    noise_count: int,
+    hourly_stats: dict,
+    cumulative: dict,
+    top_apps: list[dict],
+    git_commits: list[dict],
+    browser_visits: list[dict],
+    top_browser: list[dict],
+    important_notifications: list[dict],
+    notification_stats: str,
+    consumption_confirmed: list[dict],
+    prev_blocks: list[dict],
+    events: list[dict],
+) -> str:
+    """Build the new grouped-dimension prompt for hourly AI analysis."""
+
+    parts = []
+    parts.append(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+    parts.append(f"时间窗口: {date_str} {hour:02d}:00-{hour:02d}:59 (北京时间)")
+    parts.append(f"事件: {event_count} 条 (过滤噪声 {noise_count} 条)")
+    parts.append("")
+
+    # ── Known data table ──
+    parts.append("## 已知数据 (精确，Python 已计算)")
+    parts.append(f"| 指标 | 本小时 | 今日累计 |")
+    parts.append(f"|------|--------|----------|")
+    parts.append(f"| 步数 | +{hourly_stats['steps_delta']} | {cumulative['steps']} |")
+    parts.append(f"| 编码 | {hourly_stats['coding_minutes']}min | {cumulative['coding_minutes']}min |")
+    parts.append(f"| 屏幕 | {hourly_stats['screen_minutes']}min | {cumulative['screen_minutes']}min |")
+    parts.append(f"| 消费 | ¥{hourly_stats['spent']:.2f} | ¥{cumulative['total_spent']:.2f} |")
+    parts.append(f"| 通知 | {hourly_stats['notification_count']}条 | {cumulative['notification_count']}条 |")
+    parts.append(f"| 休息 | {int(hourly_stats['rest_minutes'])}min | {cumulative['rest_minutes']}min |")
+    parts.append("")
+
+    # ── Mobile ──
+    parts.append("## 📱 手机")
+    if top_apps:
+        app_str = " | ".join(f"{a['name']} {a['minutes']}min" for a in top_apps[:5])
+        parts.append(f"前台应用: {app_str}")
+    if notification_stats:
+        parts.append(f"通知统计: {notification_stats}")
+    if important_notifications:
+        parts.append(f"重要通知 ({len(important_notifications)}条):")
+        for n in important_notifications:
+            parts.append(f"  {n['ts']} {n['app']}: {n['title']}" + (f" | {n['text']}" if n.get('text') else ""))
+    if consumption_confirmed:
+        parts.append(f"消费 ({len(consumption_confirmed)}条):")
+        for c in consumption_confirmed:
+            parts.append(f"  {c.get('item', '?')} ¥{c.get('amount', 0):.2f}")
+    parts.append("")
+
+    # ── Desktop ──
+    parts.append("## 💻 桌面")
+    if git_commits:
+        parts.append(f"Git ({len(git_commits)} commits):")
+        for gc in git_commits:
+            parts.append(f"  {gc['ts']} {gc['repo']}: {gc['message']}" + (f" ({gc['diff']})" if gc.get('diff') else ""))
+    else:
+        parts.append("Git: 无")
+    if browser_visits:
+        domains = set(v['domain'] for v in browser_visits if v['domain'])
+        if domains:
+            parts.append(f"浏览器: {', '.join(domains)}")
+    elif top_browser:
+        browser_str = " | ".join(f"{b['domain']} {b['minutes']}min" for b in top_browser[:5])
+        parts.append(f"浏览器: {browser_str}")
+    parts.append("")
+
+    # ── Patterns (system hints, not conclusions) ──
+    # Collect from previous patterns in hourly blocks
+    sys_hints = []
+    if git_commits and hourly_stats['steps_delta'] == 0:
+        git_repos = set(gc['repo'] for gc in git_commits)
+        sys_hints.append(f"- [前台固化] 持续编码 + {len(git_commits)} 次 git 提交 ({', '.join(git_repos)})")
+    if hourly_stats['steps_delta'] == 0:
+        sys_hints.append(f"- [物理静止] 步数增量 0，未发生移动")
+    if hourly_stats['steps_delta'] > 100:
+        sys_hints.append(f"- [移动中] 步数增量 {hourly_stats['steps_delta']}")
+
+    if sys_hints:
+        parts.append("## 🔗 关键行为聚类 (系统聚合特征，供你推导)")
+        parts.extend(sys_hints)
+        parts.append("")
+
+    # ── Previous hour context ──
+    if prev_blocks:
+        prev = prev_blocks[-1]
+        parts.append("## 📝 上小时上下文")
+        parts.append(f"  {prev.get('hour', '?')}:00 — {prev.get('narrative', '')}")
+        parts.append(f"  上小时累计: {json.dumps(prev.get('cumulative', {}), ensure_ascii=False)}")
+        parts.append("")
+
+    # ── Raw events (for verification) ──
+    events_text = _format_events_for_prompt(events)
+    parts.append("## 📋 原始事件 (精简时间线)")
+    parts.append(events_text)
+    parts.append("")
+
+    parts.append("请生成本小时的结构化统计 JSON (只输出 narrative + patterns)。")
+
+    return "\n".join(parts)
 
 
 # ── Event formatting (migrated from summarizer.py) ────────────
@@ -208,11 +435,30 @@ def _format_event(e: dict) -> str | None:
         app = raw.get("app_name", "") or raw.get("package_name", "")
         title = (raw.get("title", "") or raw.get("ticker", "") or "")[:120]
         text = (raw.get("text", "") or "")[:80]
+
+        # Phase 1: Try consumption extraction first
+        consumption = _extract_consumption(app, title, text)
+        if consumption is not None:
+            if consumption["amount"] is not None:
+                return f"{t}[消费] {consumption['item']} ¥{consumption['amount']:.2f}"
+            else:
+                return f"{t}[消费-待确认] {app}: {title}"
+
+        # Phase 2: Grade importance
+        grade = _grade_notification(app, title, text)
+        if grade == 'entertainment':
+            return None  # Don't show in feed, counted in stats only
+
+        # Important or normal — both shown, but important gets full text
+        prefix = "[重要]" if grade == 'important' else "[通知]"
         if title:
-            return f"{t}[通知] {app}: {title}" + (f" | {text}" if text else "")
+            line = f"{t}{prefix} {app}: {title}"
+            if grade == 'important' and text:
+                line += f" | {text}"
+            return line
         elif text:
-            return f"{t}[通知] {app}: {text}"
-        return f"{t}[通知] {app}"
+            return f"{t}{prefix} {app}: {text}"
+        return f"{t}{prefix} {app}"
 
     elif event_type == "android.notification.removed":
         return None  # noise, skip for AI
@@ -370,6 +616,67 @@ def _format_event(e: dict) -> str | None:
         return f"{t}[{event_type}] {raw_str}"
 
 
+def _pre_extract_consumption(events: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Pre-scan notification events for consumption data.
+    Returns (confirmed_items, pending_items_for_flash).
+    """
+    confirmed = []
+    pending = []
+    for e in events:
+        if e.get("event_type") != "android.notification.posted":
+            continue
+        raw = parse_raw(e)
+        app = raw.get("app_name", "") or raw.get("package_name", "")
+        title = (raw.get("title", "") or raw.get("ticker", "") or "")[:120]
+        text = (raw.get("text", "") or "")[:80]
+        result = _extract_consumption(app, title, text)
+        if result is None:
+            continue
+        if result["amount"] is not None:
+            confirmed.append({"item": result["item"], "amount": result["amount"]})
+        else:
+            pending.append({"app": app, "title": title, "text": text})
+    return confirmed, pending
+
+
+def _build_notification_stats(events: list[dict]) -> tuple[list[dict], str]:
+    """Build important notification list and per-app stats from raw events.
+
+    Returns (important_notifications, stats_line).
+    important_notifications: list of {ts, app, title, text} for important ones.
+    stats_line: "31条: 微信(12), B站(8), ..."
+    """
+    from collections import Counter
+    app_counts: Counter = Counter()
+    important = []
+    for e in events:
+        if e.get("event_type") != "android.notification.posted":
+            continue
+        raw = parse_raw(e)
+        app = raw.get("app_name", "") or raw.get("package_name", "")
+        title = (raw.get("title", "") or raw.get("ticker", "") or "")[:120]
+        text = (raw.get("text", "") or "")[:80]
+
+        # Skip consumption notifications (handled by Phase 1)
+        if _extract_consumption(app, title, text) is not None:
+            continue
+
+        app_counts[app] += 1
+        grade = _grade_notification(app, title, text)
+        if grade == 'important':
+            ts = local_time(e.get("timestamp", ""))
+            important.append({"ts": ts, "app": app, "title": title, "text": text})
+
+    # Build stats line
+    top = [f"{a}({c})" for a, c in app_counts.most_common(10)]
+    remaining = sum(c for _, c in app_counts.most_common()[10:])
+    if remaining:
+        top.append(f"其他({remaining})")
+    stats_line = f"{sum(app_counts.values())}条: {', '.join(top)}" if top else "0条"
+
+    return important, stats_line
+
+
 def _format_events_for_prompt(events: list[dict]) -> str:
     """Format signal events into a compact text block for AI prompt."""
     lines = []
@@ -378,26 +685,6 @@ def _format_events_for_prompt(events: list[dict]) -> str:
         if line:
             lines.append(line)
     return "\n".join(lines)
-
-
-def _format_previous_hour_block(block: dict | None) -> str:
-    """Format a previous hourly_stats block as context for the AI."""
-    if not block:
-        return "(无，这是当天的第一个小时)"
-
-    parts = []
-    parts.append(f"前小时 narrative: {block.get('narrative', '')}")
-    parts.append(f"前小时 cumulative: {json.dumps(block.get('cumulative', {}), ensure_ascii=False)}")
-
-    commits = block.get("git_commits", [])
-    if commits:
-        parts.append(f"前小时 git 提交: {json.dumps(commits, ensure_ascii=False)}")
-
-    notifs = block.get("important_notifications", [])
-    if notifs:
-        parts.append(f"前小时重要通知: {json.dumps(notifs, ensure_ascii=False)}")
-
-    return "\n".join(parts)
 
 
 # ── Main entry point ──────────────────────────────────────────
@@ -468,28 +755,69 @@ async def generate_hourly_stats(
             raw_stats=compute_stats(events),
         )
 
-    # Build prompt
-    events_text = _format_events_for_prompt(events)
-    prev_context = ""
-    for i, blk in enumerate(prev_blocks[-2:]):  # last 2 blocks
-        prev_context += f"\n--- 前第 {len(prev_blocks) - i} 个小时的统计 ---\n"
-        prev_context += _format_previous_hour_block(blk)
+    # Phase 1: Pre-extract consumption before AI call
+    consumption_confirmed, consumption_pending = _pre_extract_consumption(events)
+    if consumption_pending:
+        flash_resolved = await _batch_resolve_consumption(consumption_pending)
+        consumption_confirmed.extend(flash_resolved)
 
+    # Phase 2: Grade notifications — Python handles importance, LLM doesn't
+    important_notifications, notification_stats = _build_notification_stats(events)
+
+    # Phase 3: Compute exact stats in Python
+    raw_stats = compute_stats(events)
+    # Override total_spent with Phase 1 consumption extraction
+    raw_stats["total_spent"] = sum(c.get("amount", 0) for c in consumption_confirmed)
     prev_cumulative = prev_blocks[-1].get("cumulative", {}) if prev_blocks else {}
 
-    prompt = f"""时间窗口: {date_str} {hour:02d}:00 - {hour:02d}:59 (北京时间)
-本小时事件数: {len(events)} (过滤噪声 {noise_count} 条)
+    # Compute hourly stats from raw_stats
+    hourly_stats = {
+        "steps_delta": raw_stats.get("steps", 0),
+        "coding_minutes": raw_stats.get("coding_minutes", 0),
+        "git_commits": raw_stats.get("git_commits", 0),
+        "notification_count": raw_stats.get("notification_count", 0),
+        "spent": raw_stats.get("total_spent", 0.0),
+        "screen_minutes": raw_stats.get("screen_minutes", 0),
+        "rest_minutes": raw_stats.get("sleep_hours", 0.0) * 60 + raw_stats.get("nap_hours", 0.0) * 60,
+    }
 
-前几个小时统计 (上下文):
-{prev_context if prev_context else '(无，这是当天的第一个小时)'}
+    # Compute cumulative = prev + this hour
+    cumulative = {
+        "steps": prev_cumulative.get("steps", 0) + hourly_stats["steps_delta"],
+        "coding_minutes": prev_cumulative.get("coding_minutes", 0) + hourly_stats["coding_minutes"],
+        "git_commits": prev_cumulative.get("git_commits", 0) + hourly_stats["git_commits"],
+        "notification_count": prev_cumulative.get("notification_count", 0) + hourly_stats["notification_count"],
+        "total_spent": round(prev_cumulative.get("total_spent", 0.0) + hourly_stats["spent"], 2),
+        "screen_minutes": prev_cumulative.get("screen_minutes", 0) + hourly_stats["screen_minutes"],
+        "rest_minutes": prev_cumulative.get("rest_minutes", 0) + hourly_stats["rest_minutes"],
+    }
 
-上小时累计数字:
-{json.dumps(prev_cumulative, ensure_ascii=False)}
+    # Extract git commits and browser visits directly from events (not LLM)
+    git_commits = _extract_git_commits(events)
+    browser_visits = _extract_browser_visits(events)
 
-本小时事件:
-{events_text}
+    # Extract app usage and other aggregations for the prompt
+    top_apps = raw_stats.get("top_apps", [])
+    top_browser = raw_stats.get("top_browser_domains", [])
 
-请生成本小时的结构化统计 JSON。"""
+    # Build grouped prompt
+    prompt = _build_grouped_prompt(
+        date_str=date_str,
+        hour=hour,
+        event_count=len(events),
+        noise_count=noise_count,
+        hourly_stats=hourly_stats,
+        cumulative=cumulative,
+        top_apps=top_apps,
+        git_commits=git_commits,
+        browser_visits=browser_visits,
+        top_browser=top_browser,
+        important_notifications=important_notifications,
+        notification_stats=notification_stats,
+        consumption_confirmed=consumption_confirmed,
+        prev_blocks=prev_blocks,
+        events=events,
+    )
 
     try:
         result = await call_llm_json(
@@ -509,14 +837,14 @@ async def generate_hourly_stats(
         window_end=window_end,
         event_count=signal_count,
         noise_count=noise_count,
-        hourly=result.get("hourly", {}),
-        cumulative=result.get("cumulative", prev_cumulative),
+        hourly=hourly_stats,                                # Phase 3: Python computed
+        cumulative=cumulative,                              # Phase 3: Python computed
         narrative=result.get("narrative", ""),
-        top_apps=result.get("top_apps", []),
-        git_commits=result.get("git_commits", []),
-        important_notifications=result.get("important_notifications", []),
-        browser_visits=result.get("browser_visits", []),
-        consumption_items=result.get("consumption_items", []),
+        top_apps=top_apps,
+        git_commits=git_commits,                            # Phase 3: Python extracted
+        important_notifications=important_notifications,     # Phase 2: Python graded
+        browser_visits=browser_visits,                       # Phase 3: Python extracted
+        consumption_items=consumption_confirmed,              # Phase 1: Python extracted
         patterns=result.get("patterns", []),
         raw_stats=compute_stats(events),
     )

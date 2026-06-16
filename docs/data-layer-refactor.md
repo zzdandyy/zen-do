@@ -38,20 +38,27 @@ AMOUNT_PATTERNS = [
     r'付款\s*(\d+(?:\.\d{1,2})?)',        # 付款22.00
 ]
 
-# 消费关键词
-CONSUMPTION_KEYWORDS = ['支付', '消费', '付款', '订单', '交易', '¥', '￥',
-                         '美团', '饿了么', '淘宝', '京东', '拼多多', '滴滴',
-                         '星巴克', '麦当劳', '肯德基', '瑞幸']
+# 分两类关键词，收紧 flash 触发条件
+APP_WORDS = [
+    '美团', '饿了么', '淘宝', '京东', '拼多多', '滴滴',
+    '星巴克', '麦当劳', '肯德基', '瑞幸',
+    '微信支付', '支付宝', 'alipay',
+]
+ACTION_WORDS = ['支付', '付款', '扣款', '账单', '消费', '交易成功', '¥', '￥']
 ```
 
 提取逻辑：
-1. 通知标题含消费关键词 → 进入消费分支
-2. 正则提取金额 → 有金额直接输出 `[消费] 商品 ¥金额`
-3. 无金额 → 标记为 `[消费-待确认]`，稍后批量调 flash 确认
+1. 通知同时命中 `APP_WORDS` + `ACTION_WORDS` → 进入消费分支
+2. 正则匹配到金额 → 直接输出 `[消费] 商品 ¥金额`
+3. 命中两类词但正则无金额 → 标记 `[消费-待确认]`，进入 flash 兜底
 
-**第二层：flash 兜底（覆盖剩余 20%）**
+不进入消费分支的情况：
+- `淘宝: 您的订单已发货` — 命中 APP_WORDS 但无 ACTION_WORDS → 普通通知
+- `美团: 骑手距您 1.5km` — 同上 → 普通通知
 
-一小时内所有 `[消费-待确认]` 的通知，拼接后调一次 flash（不是每条一条）：
+**第二层：flash 兜底（仅处理 [消费-待确认]）**
+
+一小时内收集所有 `[消费-待确认]` 的通知，批量调一次 flash：
 
 ```
 prompt: "以下是几条可能涉及消费的通知，请提取消费信息:
@@ -60,11 +67,13 @@ prompt: "以下是几条可能涉及消费的通知，请提取消费信息:
 请输出 JSON: [{"item": "商品", "amount": 金额}]，无金额填 0"
 ```
 
-### 输出格式
+无消费的通知返回 `amount: 0`，Python 侧将其降级为普通通知，不写入 consumption_items。
+
+### 输出示例
 
 ```
-[消费] 美团外卖 ¥22.00
-[消费-待确认] 美团: 订单已支付 → flash 批量确认后补充金额
+[消费] 美团外卖 ¥22.00              ← 正则直接命中
+[消费-待确认] 美团: 订单已支付        ← 进入 flash 批量确认
 ```
 
 ### 影响范围
@@ -94,38 +103,47 @@ prompt: "以下是几条可能涉及消费的通知，请提取消费信息:
 
 `_format_event()` 里对 `android.notification.posted` 做分类：
 
-**重要通知（保留原文）**：
-- 支付/银行/金融类 app：微信支付、支付宝、银行 app、信用卡
-- 闹钟/提醒/日历
-- 天气
-- 特定 app 的特定联系人（微信里家人/老板的 DM 标题不含 app 名，通过 app 名判断）
-- 含"验证码"、"快递"、"航班"、"医院"、"会议"
-
-**娱乐/普通通知（只给统计）**：
-- B站、抖音、小红书、微博、知乎
-- 微信公众号推送（非 DM）
-- 系统通知
-- 其他未命中重要规则的
-
 **判断规则**（Python 侧）：
 
 ```python
-IMPORTANT_APP_PATTERNS = [
+# 重要 app — 金融/通讯/出行类，值得关注
+IMPORTANT_APPS = [
     '银行', '支付', '支付宝', 'alipay',
     '闹钟', '时钟', '日历', '天气',
     '滴滴', '铁路12306', '航旅', '航班',
+    '企业微信', '钉钉', '飞书', 'teams',
 ]
 
-IMPORTANT_TITLE_PATTERNS = [
+# 重要内容特征 — 命中了就标重要，不管来源 app
+IMPORTANT_CONTENT = [
     '验证码', '支付', '¥', '￥', '快递', '航班',
-    '医院', '挂号', '会议', '提醒',
+    '医院', '挂号', '会议', '提醒', '报销', '面试',
+    'offer', '合同', '账单', '还款',
 ]
 
+# 明确娱乐类 — 直接进统计
 ENTERTAINMENT_APPS = [
     'bilibili', '抖音', '小红书', '微博', '知乎',
     '快手', '腾讯视频', '爱奇艺', '优酷',
+    '斗鱼', '虎牙', '头条', '今日头条',
 ]
 ```
+
+**三级分流逻辑**：
+
+```
+通知进入
+  │
+  ├─ app 在 IMPORTANT_APPS 中 → 重要，保留原文
+  │    OR 标题/内容命中 IMPORTANT_CONTENT → 重要，保留原文
+  │    OR app 是微信 且 标题含 IMPORTANT_CONTENT → 重要，保留原文
+  │
+  ├─ app 在 ENTERTAINMENT_APPS 中 → 进通知统计
+  │
+  └─ 其他 (包括普通微信/公众号) → 进通知统计
+```
+
+**微信处理原则**：不试图在 Python 侧区分公众号 vs 私聊。只有标题命中明确内容特征（如"会议"、"报销"、"面试"）时才标重要。无法确认来源的微信通知统一进统计 `微信(N)`，不给原文。这样即使公众号推送被误留在统计里也无害，不会污染 LLM 注意力。
 
 ### 输出格式
 
@@ -133,8 +151,8 @@ ENTERTAINMENT_APPS = [
 
 ```
 📱 重要通知 (2条):
-  08:30 [通知] 微信: 老板: 今天开会
-  09:15 [通知] 招商银行: 信用卡还款提醒
+  08:30 微信: 老板: 今天开会
+  09:15 招商银行: 信用卡还款提醒
 
 📱 通知统计:
   31条: 微信(12), B站(8), 抖音(5), 微博(3), 其他(3)
@@ -204,28 +222,21 @@ Git: 2 commits
 编辑: 12 files (.py .ts .kt)
 浏览器: github.com 15min | stackoverflow.com 8min
 
-## 🔗 系统预判 (供参考)
-  09:15-09:50 编码时段 (35min, VS Code持续前台)
-
-## 📋 原始事件 (时间线，供验证)
-  09:01 [设备] 屏幕亮起
-  09:01 [使用] 前台: 微信
-  09:03 [通知] 微信: 老板: 今天开会
-  09:15 [git] zen-do: feat: add user auth
-  09:30 [活跃] 前台: VS Code, 项目: zen-do, 停留 900s
-  09:50 [git] zen-do: fix: token refresh
-  ...
+## 🔗 关键行为聚类
+  - [前台固化] 09:15-09:50 持续停留在 VS Code
+  - [物理静止] 本小时步数 0，设备未发生移动
+  - [Git产出] 2 次提交 (feat: user auth, fix: token refresh)
 
 ## 📝 上小时上下文
   08:00 — 通勤中，地铁上刷B站
   上小时累计: {steps: 787, coding: 75, ...}
 
-请输出 JSON:
+请输出 JSON (不要 Markdown 代码块):
 {
   "narrative": "1-2 句中文叙述",
-  "patterns": [...],
-  "important_notifications": [...],   // 仅确认/补充 Python 未拦截到的
-  "consumption_items": [...]          // 仅确认/补充 Python 未提取到的
+  "patterns": [
+    {"type": "nap|commute|exercise|work_session|fragmented", "start": "HH:MM", "end": "HH:MM", "description": "简述"}
+  ]
 }
 ```
 
@@ -234,15 +245,33 @@ Git: 2 commits
 | 之前 | 之后 |
 |------|------|
 | 线性时间线 50-80 行 | 分组摘要 + 精简时间线 |
-| LLM 自己算数字 | **数字已知常量**，LLM 不输出 hourly/cumulative |
+| LLM 自己算数字 | **数字已知常量** |
+| LLM 输出 15 字段 (hourly/cumulative/narrative/top_apps/git/notifications/consumption/patterns) | **只输出 narrative + patterns** |
 | 通知全量原文 | 重要单列 + 娱乐统计 |
-| LLM 识别消费 | **消费已预提取**，LLM 只做确认 |
-| 无系统预判 | 包含系统预判模式（work_session 等） |
-| LLM 输出 15 个字段 | 只输出 **narrative + patterns + _notifications + _items** |
+| LLM 识别消费 | **消费由 Python 预提取** |
+| 系统给结论 "编码时段" | **系统给聚合特征，LLM 自己推导** |
+| `important_notifications` 由 LLM 填充 | **由 Phase 1/2 Python 硬编码填充，LLM 不管** |
+| `consumption_items` 由 LLM 填充 | **由 Phase 1 Python 硬编码填充，LLM 不管** |
 
-### 数字剥离
+### 职责边界
 
-新 `HourlyResult` 结构：
+```
+Python 负责 (不经过 LLM):
+  - hourly: compute_stats() 本小时统计
+  - cumulative: 上小时cumulative + 本小时increment
+  - raw_stats: 完整 compute_stats 输出
+  - top_apps: 前台应用排名
+  - git_commits: 直接从 raw event 提取 (不需要 LLM 理解 commit message)
+  - browser_visits: 直接从 raw event 提取
+  - important_notifications: Phase 2 分级结果
+  - consumption_items: Phase 1 提取结果
+
+LLM 负责 (仅推理):
+  - narrative: 本小时状态叙述，结合跨端数据
+  - patterns: 行为模式识别 (nap/commute/exercise/work_session/fragmented)
+```
+
+### 新 HourlyResult 结构
 
 ```python
 @dataclass
@@ -253,20 +282,18 @@ class HourlyResult:
     window_end: str
     event_count: int
     noise_count: int
-    # ── Python 精确计算 ──
-    hourly: dict        # compute_stats() 结果
-    cumulative: dict    # 上小时cumulative + 本小时增量
-    raw_stats: dict     # 完整 compute_stats 输出
+    # ── Python 精确计算 (硬编码，不经 LLM) ──
+    hourly: dict
+    cumulative: dict
+    raw_stats: dict
     top_apps: list[dict]
-    # ── AI 输出 ──
+    git_commits: list[dict]
+    browser_visits: list[dict]
+    important_notifications: list[dict]   # Phase 2 产出
+    consumption_items: list[dict]         # Phase 1 产出
+    # ── LLM 输出 (仅推理) ──
     narrative: str
-    git_commits: list[dict]           # AI 提取的 git 摘要
-    important_notifications: list[dict]  # AI 补充的重要通知
-    consumption_items: list[dict]        # AI 补充的消费
-    patterns: list[dict]                 # AI 识别的行为模式
-```
-
-`hourly` 和 `cumulative` 不再由 LLM 输出，改为 Python 计算后直接填入。
+    patterns: list[dict]
 
 ---
 

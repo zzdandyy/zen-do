@@ -411,12 +411,12 @@ async def get_overview(user_id: str, date: str | None = None):
     cached = await summary_cache.get(user_id, "daily", target_date)
     overview_text = cached.get("overview") if cached else None
 
-    # Cards: real-time stats for today, cached for past
+    # Cards: real-time stats for today, cached/fallback for past
+    zone = timezone(timedelta(hours=8))
+    local_now = datetime.now(timezone.utc).astimezone(zone)
+    start, end = utc_range_for_local_date(target_date)
     if target_date == today_str():
         # Reuse same logic as /stats?period=today
-        zone = timezone(timedelta(hours=8))
-        local_now = datetime.now(timezone.utc).astimezone(zone)
-        start, end = utc_range_for_local_date(target_date)
         sleep_start_utc = (local_now - timedelta(hours=12)).astimezone(timezone.utc).isoformat()
 
         # Latest hourly cumulative
@@ -464,9 +464,44 @@ async def get_overview(user_id: str, date: str | None = None):
                           "screen_minutes": 0, "notification_count": 0, "sleep_hours": 0.0}
         insights = []
     else:
-        # Past dates: use daily cache
+        # Past dates: prefer daily cache, fallback to hourly cumulative
         card_stats = cached.get("stats", {}) if cached else {}
         insights = cached.get("insights", []) if cached else []
+
+        if not card_stats:
+            # Fallback: aggregate from hourly blocks
+            hourly_rows = await store.query_range_all(user_id, start, end)
+            latest_hourly = None
+            all_consumption = []
+            for row in hourly_rows:
+                if row.get("event_type") == "ai.stats.hourly":
+                    raw = row.get("raw_data", "{}")
+                    if isinstance(raw, str):
+                        try: raw = json.loads(raw)
+                        except Exception: continue
+                    if raw.get("date") == target_date:
+                        all_consumption.extend(raw.get("consumption_items", []))
+                        if latest_hourly is None or raw.get("hour", -1) > latest_hourly.get("hour", -1):
+                            latest_hourly = raw
+            if latest_hourly and latest_hourly.get("cumulative"):
+                cum = latest_hourly["cumulative"]
+                # For past dates, compute sleep from the full day's events
+                sleep_events = await store.query_range(user_id, start=start, end=end, limit=3000)
+                sleep_stats = compute_stats(sleep_events)
+                card_stats = {
+                    "steps": cum.get("steps", 0),
+                    "coding_minutes": cum.get("coding_minutes", 0),
+                    "total_spent": cum.get("total_spent", 0.0),
+                    "screen_minutes": cum.get("screen_minutes", 0),
+                    "notification_count": cum.get("notification_count", 0),
+                    "sleep_hours": sleep_stats.get("sleep_hours", 0.0),
+                    "nap_hours": sleep_stats.get("nap_hours", 0.0),
+                    "idle_segments": sleep_stats.get("idle_segments", []),
+                    "consumption_items": all_consumption,
+                }
+            else:
+                card_stats = {"steps": 0, "coding_minutes": 0, "total_spent": 0.0,
+                              "screen_minutes": 0, "notification_count": 0, "sleep_hours": 0.0}
 
     return {
         "date": target_date,
