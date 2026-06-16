@@ -297,9 +297,13 @@ async def _generate_daily_from_hourly(
     prompt_parts.append("")
 
     # Aggregate cumulative stats from the last block
+    # Use cumulative (AI-tracked day total) + raw_stats (for fields AI doesn't track)
     last_block = blocks[-1]
-    final_stats = last_block.get("raw_stats", {})
+    raw_stats = last_block.get("raw_stats", {})
     cumulative = last_block.get("cumulative", {})
+    # Merge: cumulative has the correct day totals (steps, coding, etc.),
+    # raw_stats has supplementary fields (sleep, top_apps, notification_by_app, etc.)
+    final_stats = {**raw_stats, **cumulative}
 
     prompt_parts.append("## 全天累计统计")
     if cumulative:
