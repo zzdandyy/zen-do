@@ -275,9 +275,9 @@ async def get_stats(
         start, end = utc_range_for_local_date(target_date)
 
         if period == "today":
-            # Extended window: yesterday 18:00 → now, for cross-midnight sleep detection
-            sleep_start = (local_now - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-            sleep_end = local_now.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+            # Extended window: last 12h UTC, for cross-midnight sleep detection
+            sleep_start_utc = (local_now - timedelta(hours=12)).astimezone(timezone.utc).isoformat()
+            sleep_end_utc = local_now.astimezone(timezone.utc).isoformat()
 
             # 1. Find latest hourly block for real-time cumulative stats
             hourly_rows = await store.query_range_all(user_id, start, end)
@@ -295,7 +295,7 @@ async def get_stats(
                             latest_hourly = raw
 
             # 2. Compute sleep from extended window (uses sliding-window detection)
-            sleep_events = await store.query_range(user_id, start=sleep_start, end=sleep_end, limit=3000)
+            sleep_events = await store.query_range(user_id, start=sleep_start_utc, end=sleep_end_utc, limit=3000)
             sleep_stats = compute_stats(sleep_events)
 
             # 3. Merge: cumulative (AI-tracked live) + sleep (from extended window)
@@ -417,7 +417,7 @@ async def get_overview(user_id: str, date: str | None = None):
         zone = timezone(timedelta(hours=8))
         local_now = datetime.now(timezone.utc).astimezone(zone)
         start, end = utc_range_for_local_date(target_date)
-        sleep_start = (local_now - timedelta(hours=12)).isoformat()
+        sleep_start_utc = (local_now - timedelta(hours=12)).astimezone(timezone.utc).isoformat()
 
         # Latest hourly cumulative
         hourly_rows = await store.query_range_all(user_id, start, end)
@@ -433,7 +433,7 @@ async def get_overview(user_id: str, date: str | None = None):
                         latest_hourly = raw
 
         # Sleep from extended window
-        sleep_events = await store.query_range(user_id, start=sleep_start, limit=3000)
+        sleep_events = await store.query_range(user_id, start=sleep_start_utc, limit=3000)
         sleep_stats = compute_stats(sleep_events)
 
         if latest_hourly and latest_hourly.get("cumulative"):
@@ -450,15 +450,18 @@ async def get_overview(user_id: str, date: str | None = None):
         else:
             card_stats = {"steps": 0, "coding_minutes": 0, "total_spent": 0.0,
                           "screen_minutes": 0, "notification_count": 0, "sleep_hours": 0.0}
+        insights = []
     else:
         # Past dates: use daily cache
         card_stats = cached.get("stats", {}) if cached else {}
+        insights = cached.get("insights", []) if cached else []
 
     return {
         "date": target_date,
         "text": overview_text,
         "cards": _build_overview_cards(card_stats),
         "stats": card_stats,
+        "insights": insights,
     }
 
 
