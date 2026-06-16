@@ -56,8 +56,14 @@ async def _hourly_job():
     # (now.replace(hour=23) at 00:01 would give today 23:00, not yesterday)
     start_utc, end_utc = utc_range_for_local_hour(target_date, target_hour)
 
+    # Check if already generated (e.g. manual backfill ran)
+    existing = await store.query_range_all(config.user_id, start_utc, end_utc)
+    if any(e.get("event_type") == "ai.stats.hourly" for e in existing):
+        logger.info(f"Hourly job: {target_date} H{target_hour:02d} already exists, skipping")
+        return
+
     # Fetch raw events
-    raw_events = await store.query_range_all(config.user_id, start_utc, end_utc)
+    raw_events = existing
     total = len(raw_events)
 
     if total == 0:
