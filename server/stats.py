@@ -84,7 +84,8 @@ def compute_stats(events: list[dict]) -> dict:
                         "safari", "cursor", "windsurf", "trae",
                         "zed", "helix", "fleet", "pycharm", "sublime",
                         "neovide", "rstudio", "obsidian", "notion", "slack",
-                        "discord", "linear", "warp", "alacritty", "kitty"}
+                        "discord", "linear", "warp", "alacritty", "kitty",
+                        "termius"}
 
     for e in events:
         raw = e.get("raw_data", "{}")
