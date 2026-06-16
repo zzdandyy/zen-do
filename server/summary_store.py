@@ -97,9 +97,9 @@ def _build_cards(stats: dict) -> list[dict]:
         ("total_spent", "shopping-bag", "消费", "元"),
         ("screen_minutes", "smartphone", "屏幕", "分钟"),
         ("notification_count", "bell", "通知", "条"),
-        ("sleep_hours", "moon", "睡眠", "小时"),
+        ("sleep_hours", "moon", "休息", "小时"),
     ]:
-        value = stats.get(key, 0)
+        value = stats.get(key, 0) + stats.get("nap_hours", 0) if key == "sleep_hours" else stats.get(key, 0)
         if isinstance(value, float):
             value = round(value, 1)
         cards.append({

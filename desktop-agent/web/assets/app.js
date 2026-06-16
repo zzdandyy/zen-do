@@ -204,7 +204,7 @@
       total_spent: {label:'消费', unit:'元', value: Math.round(stats.total_spent || 0)},
       screen_minutes: {label:'屏幕', unit:'', value: fmtMin(stats.screen_minutes)},
       notification_count: {label:'通知', unit:'条', value: stats.notification_count || 0},
-      sleep_hours: {label:'睡眠', unit:'小时', value: (stats.sleep_hours || 0).toFixed(1)},
+      sleep_hours: {label:'休息', unit:'小时', value: ((stats.sleep_hours || 0) + (stats.nap_hours || 0)).toFixed(1)},
     };
     const c = cardDefs[key];
     if (!c) return;
@@ -439,7 +439,7 @@
       {key:'total_spent', icon:'shopping-cart', label:'消费', value: Math.round(stats.total_spent || 0), unit:'元'},
       {key:'screen_minutes', icon:'smartphone', label:'屏幕', value: fmtMin(stats.screen_minutes), unit:''},
       {key:'notification_count', icon:'bell', label:'通知', value: stats.notification_count || 0, unit:'条'},
-      {key:'sleep_hours', icon:'moon', label:'睡眠', value: (stats.sleep_hours || 0).toFixed(1), unit:'小时'},
+      {key:'sleep_hours', icon:'moon', label:'休息', value: ((stats.sleep_hours || 0) + (stats.nap_hours || 0)).toFixed(1), unit:'小时'},
     ];
 
     if (cards.length) {

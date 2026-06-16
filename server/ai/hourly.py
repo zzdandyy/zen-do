@@ -7,7 +7,6 @@ Replaces ai.summary.interval entirely.
 
 import json
 import logging
-import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
@@ -18,24 +17,7 @@ from stats import compute_stats
 
 logger = logging.getLogger(__name__)
 
-# ── Consumption extraction (Phase 1) ──────────────────────────
-
-# Amount patterns — ordered by specificity
-_AMOUNT_PATTERNS = [
-    (re.compile(r'¥\s*(\d+(?:\.\d{1,2})?)'), 1),       # ¥22.00
-    (re.compile(r'￥\s*(\d+(?:\.\d{1,2})?)'), 1),       # ￥22.00
-    (re.compile(r'(\d+(?:\.\d{1,2})?)\s*元'), 1),        # 22元
-]
-
-_APP_WORDS = [
-    '微信', '美团', '饿了么', '淘宝', '京东', '拼多多', '滴滴',
-    '星巴克', '麦当劳', '肯德基', '瑞幸',
-    '支付宝', 'alipay', '云闪付', 'Apple Pay',
-]
-
-_ACTION_WORDS = ['支付', '付款', '扣款', '账单', '消费', '交易成功', '¥', '￥']
-
-# ── Notification grading (Phase 2) ────────────────────────────
+# ── Notification grading ───────────────────────────────────────
 
 _IMPORTANT_APPS = [
     '银行', '支付', '支付宝', 'alipay',
@@ -77,123 +59,35 @@ def _grade_notification(app: str, title: str, text: str) -> str:
     return 'normal'
 
 
-def _extract_consumption(app_name: str, title: str, text: str) -> dict | None:
-    """Try to extract consumption info from a notification.
-
-    Returns:
-        {"item": str, "amount": float} — confirmed with amount
-        {"item": str, "amount": None} — ambiguous, needs flash fallback
-        None — not consumption-related
-    """
-    combined = f"{app_name} {title} {text}"
-
-    # Must hit both app words and action words
-    hit_app = any(w in combined for w in _APP_WORDS)
-    hit_action = any(w in combined for w in _ACTION_WORDS)
-    if not (hit_app and hit_action):
-        return None
-
-    # Try amount extraction
-    for pattern, group_idx in _AMOUNT_PATTERNS:
-        m = pattern.search(combined)
-        if m:
-            try:
-                amount = float(m.group(group_idx))
-                # Build item name from the best available field
-                item = title.strip() or text.strip()[:40] or app_name
-                # Strip common suffixes
-                for suffix in [' - 支付', ' 支付', ' - 付款', ' 付款']:
-                    item = item.replace(suffix, '')
-                return {"item": item, "amount": amount}
-            except (ValueError, IndexError):
-                pass
-
-    # Hit keywords but no amount → flash fallback
-    item = title.strip() or text.strip()[:40] or app_name
-    return {"item": item, "amount": None}  # None means "needs flash"
-
-
-async def _batch_resolve_consumption(pending: list[dict]) -> list[dict]:
-    """Resolve ambiguous consumption items via a single flash call."""
-    if not pending:
-        return []
-
-    items_text = "\n".join(
-        f"{i+1}. {item['app']}: {item['title']}"
-        for i, item in enumerate(pending)
-    )
-    prompt = (
-        "以下是几条可能涉及消费的通知，请提取消费信息:\n\n"
-        f"{items_text}\n\n"
-        '请输出 JSON: [{"item": "商品/服务名", "amount": 金额, "index": 序号}]，'
-        '无金额或非消费的填 amount: 0'
-    )
-
-    try:
-        result = await call_llm_json(
-            prompt,
-            system="你是消费数据提取工具。只输出 JSON，不要任何解释。",
-        )
-        # Filter out items with amount 0 or missing amount
-        return [
-            {"item": r.get("item", ""), "amount": r["amount"]}
-            for r in result
-            if r.get("amount", 0) > 0
-        ]
-    except Exception as e:
-        logger.warning(f"Batch flash consumption failed: {e}")
-        return []
-
 # ── System Prompt ────────────────────────────────────────────
 
-HOURLY_SYSTEM_PROMPT = """你是用户的私人数据助理，像 Apple Health 或 Oura 的摘要那样——用词干净、有归纳性、不带道德评判。
+HOURLY_SYSTEM_PROMPT = """你是用户的私人数据助理。根据用户过去一小时内手机+电脑的结构化数据，以及前 1-2 小时上下文，用 1-2 句中文概括本小时的活动节奏。
 
-你会收到用户过去一小时内手机+电脑的结构化数据，以及前 1-2 小时的上下文。请用 1-2 句中文概括用户本小时的活动节奏。
-
-输出严格 JSON（不要 Markdown 代码块）:
+输出严格 JSON:
 
 {
-  "narrative": "1-2 句中文，概括本小时的活动节奏",
+  "narrative": "1-2 句中文",
   "patterns": [
-    {"type": "nap|commute|exercise|work_session|fragmented", "start": "HH:MM", "end": "HH:MM", "description": "发生了什么"}
+    {"type": "nap|commute|exercise|work_session|fragmented", "start": "HH:MM", "end": "HH:MM", "description": "简述"}
+  ],
+  "consumption_items": [
+    {"ts": "HH:MM", "item": "商品/服务名", "amount": 12.50}
   ]
 }
 
-## 归纳原则
+consumption_items 从通知中提取消费记录，只看明确写了金额的支付通知。没有就空数组。
 
-1. 先读时间线，再归纳节奏
-  - 活动的先后顺序很重要。步数可能是集中通勤，也可能是分散走动
-  - 好："八点多出门，走了七百多步到公司，路上用网易云听歌"
-  - 差："一边听音乐一边移动，步数增加七百余步"
-  - 好："到工位后开始写代码，提交了 4 个版本"
-  - 差："打开了 VS Code，又看了微信，然后切回 VS Code"
+## 原则
 
-2. 客观陈述，不评判不脑补
-  - 好："屏幕持续亮着但无明显操作"
-  - 差："瞎划拉"、"磨蹭"、"躺平"
-  - 好："凌晨仍在浏览手机"
-  - 差："熬夜晚睡，自制力差"
-
-3. 上下文自然衔接
-  - 上一段为空或'睡眠中' → "清晨醒来后..."、"早晨开始活动..."
-  - 上一段在编码 → "继续项目开发..."、"延续上午的编码节奏..."
-  - 从静止到移动 → "出门步行..."、"开始通勤..."
-
-4. 场景归纳（可以提具体 App，但不要流水账式罗列）
-  - Git 提交 + VS Code/Terminal 持续前台 → "开发"或"编码"
-  - 步数增加 + 音乐/地图应用 → "通勤"
-  - 屏幕熄灭 + 步数为零 → "休息"或"睡眠"
-  - 多个轻量应用短时切换 → 概括为"浏览"或"消遣"，可提及主要 App
-
-## 禁止
-- "据统计"、"数据表明"、"根据数据显示"
-- "心流"、"碎片化"、"通知轰炸"、"注意力质量"
-- 机械复用上文的句式（不要每小时都"继续..."）
-- 流水账式罗列（"先打开A，又打开B，再打开C"）—— 提炼节奏而非枚举动作
+- 用口语化的中文，像在跟朋友说话。不要写诗，不要搞文学修辞
+- 归纳行为，不罗列事件。把 App 切换、步数变化、屏幕开关串成一句话，而不是逐条报
+- 做合理推断：步数+音乐 → 可能在通勤。Git 提交+VS Code → 在编码
+- 不做无依据的脑补：传感器数据（电池、亮度、光线）是被动上报，不代表用户在操作手机。只有 screen_on/unlock/usage.foreground 才说明在用手机。没有这些事件 → 不要说"刷手机""看手机"
+- 叙事不要报数字。数值汇总表里已经有精确数据，叙事讲行为
 
 ## 用户画像
-- 程序员，深圳，桌面端 VS Code / Terminal 为主
-- 手机常用：微信、B站、抖音、美团、浏览器"""
+
+程序员，深圳。桌面端 VS Code/Terminal 为主。手机常用微信、B站、抖音、美团、浏览器"""
 
 
 # ── Data extraction helpers (Phase 3) ──────────────────────────
@@ -255,7 +149,6 @@ def _build_grouped_prompt(
     top_browser: list[dict],
     important_notifications: list[dict],
     notification_stats: str,
-    consumption_confirmed: list[dict],
     prev_blocks: list[dict],
     events: list[dict],
 ) -> str:
@@ -296,10 +189,8 @@ def _build_grouped_prompt(
         parts.append(f"重要通知 ({len(important_notifications)}条):")
         for n in important_notifications:
             parts.append(f"  {n['ts']} {n['app']}: {n['title']}" + (f" | {n['text']}" if n.get('text') else ""))
-    if consumption_confirmed:
-        parts.append(f"消费 ({len(consumption_confirmed)}条):")
-        for c in consumption_confirmed:
-            parts.append(f"  {c.get('item', '?')} ¥{c.get('amount', 0):.2f}")
+        parts.append("")
+    parts.append("请从通知中提取消费记录，放入 consumption_items 数组。没有消费就返回空数组。")
     parts.append("")
 
     # ── Desktop ──
@@ -458,15 +349,7 @@ def _format_event(e: dict) -> str | None:
         title = (raw.get("title", "") or raw.get("ticker", "") or "")[:120]
         text = (raw.get("text", "") or "")[:80]
 
-        # Phase 1: Try consumption extraction first
-        consumption = _extract_consumption(app, title, text)
-        if consumption is not None:
-            if consumption["amount"] is not None:
-                return f"{t}[消费] {consumption['item']} ¥{consumption['amount']:.2f}"
-            else:
-                return f"{t}[消费-待确认] {app}: {title}"
-
-        # Phase 2: Grade importance
+        # Grade importance for display
         grade = _grade_notification(app, title, text)
         if grade == 'entertainment':
             return None  # Don't show in feed, counted in stats only
@@ -638,29 +521,6 @@ def _format_event(e: dict) -> str | None:
         return f"{t}[{event_type}] {raw_str}"
 
 
-def _pre_extract_consumption(events: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Pre-scan notification events for consumption data.
-    Returns (confirmed_items, pending_items_for_flash).
-    """
-    confirmed = []
-    pending = []
-    for e in events:
-        if e.get("event_type") != "android.notification.posted":
-            continue
-        raw = parse_raw(e)
-        app = raw.get("app_name", "") or raw.get("package_name", "")
-        title = (raw.get("title", "") or raw.get("ticker", "") or "")[:120]
-        text = (raw.get("text", "") or "")[:80]
-        result = _extract_consumption(app, title, text)
-        if result is None:
-            continue
-        if result["amount"] is not None:
-            confirmed.append({"item": result["item"], "amount": result["amount"]})
-        else:
-            pending.append({"app": app, "title": title, "text": text})
-    return confirmed, pending
-
-
 def _build_notification_stats(events: list[dict]) -> tuple[list[dict], str]:
     """Build important notification list and per-app stats from raw events.
 
@@ -678,10 +538,6 @@ def _build_notification_stats(events: list[dict]) -> tuple[list[dict], str]:
         app = raw.get("app_name", "") or raw.get("package_name", "")
         title = (raw.get("title", "") or raw.get("ticker", "") or "")[:120]
         text = (raw.get("text", "") or "")[:80]
-
-        # Skip consumption notifications (handled by Phase 1)
-        if _extract_consumption(app, title, text) is not None:
-            continue
 
         app_counts[app] += 1
         grade = _grade_notification(app, title, text)
@@ -778,20 +634,12 @@ async def generate_hourly_stats(
             raw_stats=compute_stats(events),
         )
 
-    # Phase 1: Pre-extract consumption before AI call
-    consumption_confirmed, consumption_pending = _pre_extract_consumption(events)
-    if consumption_pending:
-        flash_resolved = await _batch_resolve_consumption(consumption_pending)
-        consumption_confirmed.extend(flash_resolved)
-
-    # Phase 2: Grade notifications — Python handles importance, LLM doesn't
+    # Phase 1: Grade notifications — Python handles importance, LLM doesn't
     important_notifications, notification_stats = _build_notification_stats(events)
 
-    # Phase 3: Compute exact stats in Python
+    # Phase 2: Compute exact stats in Python
     prev_step_raw = sleep_stats.get("prev_step_raw", 0) if sleep_stats else 0
     raw_stats = compute_stats(events, prev_step_raw=prev_step_raw)
-    # Override total_spent with Phase 1 consumption extraction
-    raw_stats["total_spent"] = sum(c.get("amount", 0) for c in consumption_confirmed)
     # Override sleep stats from extended window (cross-midnight detection)
     if sleep_stats:
         raw_stats["sleep_hours"] = sleep_stats.get("sleep_hours", 0.0)
@@ -843,7 +691,6 @@ async def generate_hourly_stats(
         top_browser=top_browser,
         important_notifications=important_notifications,
         notification_stats=notification_stats,
-        consumption_confirmed=consumption_confirmed,
         prev_blocks=prev_blocks,
         events=events,
     )
@@ -856,6 +703,13 @@ async def generate_hourly_stats(
     except Exception as e:
         logger.error(f"Hourly AI call failed for {date_str} H{hour}: {e}")
         return None
+
+    # Read consumption from LLM output
+    llm_consumption = result.get("consumption_items", [])
+    raw_stats["total_spent"] = sum(c.get("amount", 0) for c in llm_consumption)
+    hourly_stats["spent"] = raw_stats["total_spent"]
+    # Recompute cumulative total_spent with LLM-extracted value
+    cumulative["total_spent"] = round(prev_cumulative.get("total_spent", 0.0) + hourly_stats["spent"], 2)
 
     return HourlyResult(
         date=date_str,
@@ -871,7 +725,7 @@ async def generate_hourly_stats(
         git_commits=git_commits,                            # Phase 3: Python extracted
         important_notifications=important_notifications,     # Phase 2: Python graded
         browser_visits=browser_visits,                       # Phase 3: Python extracted
-        consumption_items=consumption_confirmed,              # Phase 1: Python extracted
+        consumption_items=llm_consumption,                    # LLM extracted
         patterns=result.get("patterns", []),
         raw_stats=raw_stats,                                    # with sleep/total_spent overrides above
     )

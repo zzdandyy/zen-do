@@ -457,6 +457,17 @@ def _detect_idle_periods(
         avg_light = _avg_light_between(start_dt, end_dt)
         moved = _steps_changed(start_dt, end_dt)
 
+        # Veto short naps in well-lit environments (> 10 lux = not a sleep environment)
+        if avg_light is not None and avg_light > 10 and gap_minutes < 60:
+            i += 1
+            continue
+
+        # Veto morning gaps before noon: require 30+ min or very low light
+        hour = start_dt.astimezone(LOCAL_TZ).hour
+        if hour < 12 and gap_minutes < 30:
+            i += 1
+            continue
+
         # Confidence
         if avg_light is not None and avg_light < 5 and not moved:
             confidence = "high"
@@ -465,13 +476,17 @@ def _detect_idle_periods(
         else:
             confidence = "low"
 
-        start_label = start_dt.astimezone(LOCAL_TZ).strftime("%H:%M")
-        end_label = end_dt.astimezone(LOCAL_TZ).strftime("%H:%M")
+        start_local = start_dt.astimezone(LOCAL_TZ)
+        end_local = end_dt.astimezone(LOCAL_TZ)
+        start_label = start_local.strftime("%H:%M")
+        end_label = end_local.strftime("%H:%M")
+        date_label = start_local.strftime("%Y-%m-%d")
 
         if gap_minutes >= 120:
             sleep_total += gap_minutes / 60
             segments.append({
                 "type": "sleep",
+                "date": date_label,
                 "start": start_label,
                 "end": end_label,
                 "duration_minutes": int(gap_minutes),
@@ -483,6 +498,7 @@ def _detect_idle_periods(
             nap_total += gap_minutes / 60
             segments.append({
                 "type": "nap",
+                "date": date_label,
                 "start": start_label,
                 "end": end_label,
                 "duration_minutes": int(gap_minutes),

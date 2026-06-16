@@ -24,70 +24,62 @@ preprocessor = EventPreprocessor()
 
 DAILY_SUMMARY_PROMPT = """你是 Zendo，用户的私人数据助理。根据全天手机+电脑的预处理数据，写一份日终总结。
 
-小时 AI 负责归纳"这一刻发生了什么"。你的工作是回答"今天是个什么样的一天"——把离散事件串联成有血有肉的故事。
+小时 AI 负责归纳"这一刻发生了什么"。你的工作是回答"今天是个什么样的一天"——把离散事件串联成故事。
 
 ## 输出
 
-纯 Markdown 文本（不要 JSON，不要代码块）。你写的东西会直接展示给用户阅读。
+纯 Markdown 文本（不要 JSON，不要代码块），直接展示给用户。
 
 ## 写作要求
 
-你不是在做流水账。你是在讲今天的故事。找到主线，分出章节，让读者感受到一天的节奏。
+找到一天的主线，分出章节，让读者感受到节奏。像给朋友讲今天发生了什么。
 
 **结构**
 - 用 `## 今日时间线` 作为主标题
-- 章节标题用 emoji + 平实描述 + 时间范围，如「### 💻 下午编码 (13:30 - 18:36)」「### 🚶 通勤与放松」「### 🌙 睡前」
-- 章节内用 `**时间点**` 标记关键转折：「**14:07** 解锁电脑，重新进入编码状态」
+- 章节标题：emoji + 平实描述 + 时间范围，如「### 💻 下午编码 (13:30 - 18:36)」
+- 章节内用 `**时间点**` 标记关键转折
 - 章节之间用 `---` 分隔
-- 结尾用「### ⚡ 特别亮点」收束，提炼 2-3 条今天最值得注意的事
+- 结尾用「### ⚡ 特别亮点」收束
 
-**叙事**
-- 像给朋友讲今天发生了什么，不要 LinkedIn 式的鸡血文案
+**原则**
 - 把零散事件还原成行为片段，不要逐条罗列时间线
-- 好："故事从午间的沉寂开始。你 13:30 编辑完最后一批文件后就锁屏离开了。**14:07** 解锁电脑，重新进入编码状态，随后四个小时里连续提交了 29 次代码。"
-- 差："13:30编辑文件后锁屏。14:07解锁电脑。14:10开始编码。15:00提交代码。"
-
-**具体**
-- 保留 App 名（微信、B站、美团、豆瓣...）、Git 提交内容、浏览器域名
-- 好："完成了从 Android App 重设计到 UI 3.0 全面改版"
-- 差："做了一些开发工作"
-
-**分析但不评判**
-- 用数据做合理推断："15:00 到 18:36 连续 29 次提交，下午是编码最密集的时段"
-- 不用嫌弃语气："这一躺就是将近两小时"
-- 不脑补数据缺失之后的事情
+- 用具体名称（App 名、Git 提交内容、域名），不说"做了一些开发工作"
+- 用数据做合理推断，不评判不嫌弃
+- 不脑补数据没有的事情。你看到的是行为和数字，不是用户的动机
+- 合上屏幕不等于午休。十几分钟的间隙可能只是离开电脑接水、去洗手间、休息一下。只有 30 分钟以上的连续熄屏/锁屏才可能是午休
+- 不要直接抄小时 AI 的 narrative。小时 AI 只看了单小时数据，你看了全天时间线，你应该比它更准确
 
 **禁止**
-- 鸡血/油腻词汇：马拉松、引擎、高光、惊人、壮举、犒劳、火力全开、心流、鏖战、厮杀、征服、碾压"""
+油腻词汇（马拉松、心流、鏖战、高光等）、道德评判（"躺平""自制力差"）、叙事里报数字（"走了 700 步"）
+"""
 
 # ── Daily: Overview + Insights (structured JSON) ──────────────
 
 DAILY_OVERVIEW_PROMPT = """你是 Zendo，用户的私人数据助理。根据全天手机+电脑的预处理数据，提取关键信息和洞察。
 
-## 输出格式
-
-严格输出 JSON（不要 Markdown 代码块）:
+严格输出 JSON:
 
 {
-  "overview": "2-3句中文概述，总结今天的关键特征和节奏",
+  "overview": "2-3句中文概述",
+  "sleep_periods": [
+    {"start": "HH:MM", "end": "HH:MM", "type": "sleep|nap", "confidence": "high|medium|low"}
+  ],
   "insights": [
-    {
-      "type": "health|work|consumption|anomaly|achievement",
-      "level": "info|warning|praise",
-      "title": "≤20字",
-      "detail": "≤50字，含数据",
-      "suggestion": "≤30字（可选）"
-    }
+    {"type": "health|work|consumption|anomaly|achievement", "level": "info|warning|praise", "title": "≤20字", "detail": "≤50字"}
   ]
 }
 
-## 要求
+### sleep_periods
 
-- overview: 2-3 句话，抓住今天的核心特征。干净、不煽情
-- insights: 2-5 条，覆盖不同 type
-- 用数据说话，做合理分析。例如"夜间睡眠 6.2 小时，低于成人推荐的 7-8 小时"是可以的
-- 不要只说好话，数据异常或值得注意的行为要诚实指出
-- 禁止空洞的心理学词汇：心流、碎片化、摸鱼、状态、注意力质量"""
+从事件时间线中识别睡眠和午休。判断依据：屏幕熄灭/锁屏的连续时长、步数是否为零、环境光亮度。
+
+**只有连续 30 分钟以上的熄屏/锁屏才可能是 nap 或 sleep。** 不到 30 分钟的间隙只是离开电脑，不算睡眠。夜间 >4h → sleep。午间 30min-3h → nap。不满足时长条件的一律不放入 sleep_periods。
+
+### 要求
+
+- overview: 干净、不煽情。insights: 2-5 条，覆盖不同 type
+- 用数据做合理分析，诚实指出异常。不脑补数据没有的事情
+- 禁止心理学词汇（心流、碎片化、注意力质量）"""
 
 # ── Weekly / Monthly (keep unified) ───────────────────────────
 
@@ -286,7 +278,8 @@ def _build_daily_data_prompt(target_date: str, blocks: list[dict], events: list[
             "desktop.system.lock", "desktop.system.unlock",
             "android.notification.posted", "android.usage.foreground",
             "android.device.screen_on", "android.device.screen_off", "android.device.unlock",
-            "android.sensor.steps", "android.network.wifi_connected", "android.network.wifi_disconnected",
+            "android.sensor.steps", "android.sensor.ambient", "android.device.brightness",
+            "android.network.wifi_connected", "android.network.wifi_disconnected",
             "desktop.network.wifi_connected", "desktop.network.wifi_disconnected",
             "mobile.voice", "android.telephony.call",
         }
@@ -318,10 +311,6 @@ def _build_daily_data_prompt(target_date: str, blocks: list[dict], events: list[
     prompt_parts.append(f"- 通知: {cumulative.get('notification_count', 0)}条")
     prompt_parts.append(f"- Git: {cumulative.get('git_commits', 0)}次提交")
     prompt_parts.append(f"- 休息: {cumulative.get('rest_minutes', 0):.0f}min")
-    sleep_h = raw_stats.get('sleep_hours', 0)
-    nap_h = raw_stats.get('nap_hours', 0)
-    if sleep_h or nap_h:
-        prompt_parts.append(f"- 睡眠: {sleep_h}h 午休: {nap_h}h")
     top_apps = raw_stats.get('top_apps', [])
     if top_apps:
         apps_str = ", ".join(f"{a['name']} {a['minutes']}min" for a in top_apps[:8])
@@ -458,6 +447,27 @@ async def _generate_daily_from_hourly(
     if not summary_text and not overview_result:
         return None
 
+    # Compute sleep from LLM-detected periods
+    sleep_periods = overview_result.get("sleep_periods", []) if isinstance(overview_result, dict) else []
+    sleep_hours = 0.0
+    nap_hours = 0.0
+    for sp in sleep_periods:
+        try:
+            start_h, start_m = map(int, sp.get("start", "00:00").split(":"))
+            end_h, end_m = map(int, sp.get("end", "00:00").split(":"))
+            duration = (end_h * 60 + end_m) - (start_h * 60 + start_m)
+            if duration < 0:
+                duration += 24 * 60  # cross midnight
+            hours = duration / 60.0
+            if sp.get("type") == "nap":
+                nap_hours += hours
+            else:
+                sleep_hours += hours
+        except (ValueError, AttributeError):
+            continue
+    final_stats["sleep_hours"] = round(sleep_hours, 1)
+    final_stats["nap_hours"] = round(nap_hours, 1)
+
     # Build unified result
     overview = overview_result.get("overview") if isinstance(overview_result, dict) else None
     insights = overview_result.get("insights", []) if isinstance(overview_result, dict) else []
@@ -469,6 +479,7 @@ async def _generate_daily_from_hourly(
         "insights": insights,
         "summary": summary_text or "",
         "stats": final_stats,
+        "sleep_periods": sleep_periods,
         "event_count": sum(b.get("event_count", 0) for b in blocks),
         "noise_count": sum(b.get("noise_count", 0) for b in blocks),
         "patterns": all_patterns,
