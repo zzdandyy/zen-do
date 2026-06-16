@@ -187,9 +187,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val baseUrl = restApiUrl()
                 val dateStr = _currentDate.value.toString()
-                // Only fetch interval summaries
+                // Fetch hourly stats blocks via /hourly endpoint
                 val json = withContext(Dispatchers.IO) {
-                    fetchJson("$baseUrl/events/default?limit=50&type=ai.summary.interval")
+                    fetchJson("$baseUrl/hourly/default?date=$dateStr")
                 }
                 if (json != null) {
                     _activityBlocks.value = buildTimeline(json, dateStr)
@@ -255,9 +255,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (evts != null) {
                         for (i in 0 until evts.length()) {
                             val e = evts.getJSONObject(i)
-                            val ts = e.optString("timestamp", "")
-                            if (ts.startsWith(dateStr)) {
-                                val raw = JSONObject(e.optString("raw_data", "{}"))
+                            val raw = JSONObject(e.optString("raw_data", "{}"))
+                            if (raw.optString("date", "") == dateStr) {
                                 val s = raw.optString("summary", "")
                                 if (s.isNotBlank()) { _summaryMarkdown.value = s; break }
                             }
@@ -271,55 +270,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ─── Timeline Builder (shared) ──────────────
 
-    private fun buildTimeline(eventsJson: JSONObject?, dateStr: String): List<TimelineBlock> {
-        val evts = eventsJson?.optJSONArray("events") ?: return emptyList()
-        val intervals = mutableMapOf<String, String>()
-        val regular = mutableListOf<JSONObject>()
+    private fun buildTimeline(hourlyJson: JSONObject?, dateStr: String): List<TimelineBlock> {
+        val blocks = hourlyJson?.optJSONArray("blocks") ?: return emptyList()
+        val result = mutableListOf<TimelineBlock>()
 
-        for (i in 0 until evts.length()) {
-            val e = evts.getJSONObject(i)
-            val ts = e.optString("timestamp", "")
-            if (!ts.startsWith(dateStr)) continue
+        for (i in 0 until blocks.length()) {
+            val blk = blocks.getJSONObject(i)
+            val hour = blk.optInt("hour", -1)
+            if (hour < 0) continue
+            val hourStr = String.format("%02d", hour)
+            val narrative = blk.optString("narrative", "").trim()
 
-            val et = e.optString("event_type", "")
-            val rawStr = e.optString("raw_data", "{}")
-
-            if (et == "ai.summary.interval") {
-                try {
-                    val raw = JSONObject(rawStr)
-                    val ws = raw.optString("window_start", "")
-                    val sum = raw.optString("summary", "")
-                    if (ws.isNotBlank() && sum.isNotBlank()) {
-                        intervals[utcToBeijingHour(ws)] = sum
-                    }
-                } catch (_: Exception) {}
-                continue
-            }
-            if (et.startsWith("ai.summary.")) continue
-            regular.add(e)
+            result.add(TimelineBlock(
+                hour = hourStr,
+                summary = narrative.ifBlank { null },
+                rawEvents = emptyList(),
+            ))
         }
 
-        val byHour = linkedMapOf<String, MutableList<JSONObject>>()
-        for (e in regular) {
-            val h = utcToBeijingHour(e.optString("timestamp", ""))
-            byHour.getOrPut(h) { mutableListOf() }.add(e)
-        }
-
-        // Also create blocks for hours that have interval summaries but no regular events
-        for (h in intervals.keys) {
-            byHour.getOrPut(h) { mutableListOf() }
-        }
-
-        // Sort by hour
-        val sortedHours = byHour.keys.sorted()
-        return sortedHours.map { hour ->
-            val hourEvents = byHour[hour] ?: mutableListOf()
-            TimelineBlock(
-                hour = hour,
-                summary = intervals[hour],
-                rawEvents = hourEvents.map { formatRawEvent(it) },
-            )
-        }
+        result.sortBy { it.hour }
+        return result
     }
 
     private fun utcToBeijingHour(ts: String): String {
@@ -431,7 +401,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "desktop.media.playback" to "music", "desktop.network.wifi_connected" to "wifi",
             "desktop.network.wifi_disconnected" to "wifi_off", "desktop.bluetooth.devices" to "bluetooth",
             "desktop.usb.devices" to "usb", "ai.parsed" to "sparkles",
-            "ai.summary.daily" to "sparkles", "ai.summary.interval" to "sparkles",
+            "ai.summary.daily" to "sparkles", "ai.stats.hourly" to "activity",
         )
     }
 }

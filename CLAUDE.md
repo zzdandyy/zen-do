@@ -225,7 +225,7 @@ Three-layer AI pipeline:
 | `desktop.usb.devices` | SystemMonitor | devices[], device_count |
 | `desktop.media.playback` | SystemMonitor | source, title, artist, position_s |
 
-### 🤖 AI Generated (6)
+### 🤖 AI Generated (5)
 | Event Type | Source | Data Fields |
 |-----------|--------|-------------|
 | `ai.stats.hourly` | hourly.py | date, hour, window, narrative, hourly{}, cumulative{}, top_apps[], git_commits[], important_notifications[], browser_visits[], consumption_items[], patterns[] |

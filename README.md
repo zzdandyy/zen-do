@@ -33,16 +33,21 @@ Android App ──── WSS ──── Cloud Server ──── WSS ──�
 | Browser | page visits, idle state | Web activity (Chrome/Firefox extension) |
 | System | lock/unlock, WiFi SSID, CPU/RAM, Bluetooth devices, USB devices, media playback | Desktop environment |
 
-### 🤖 AI Analysis
-| Feature | Frequency | Description |
-|---------|-----------|-------------|
-| AI Overview | On-demand | 2-3 sentence daily overview with structured stat cards |
-| Interval Summary | Every 1 hour | Short activity snapshot for each hour block |
-| Daily Summary | Midnight | Full Markdown daily report with timeline narrative |
-| Weekly Summary | Monday 00:05 | Weekly trends, highlights, comparisons |
-| Monthly Summary | 1st 00:10 | Monthly aggregation from weekly summaries |
-| Insights | After daily summary | 2-5 actionable observations with suggestions |
-| Voice Parsing | Real-time | Extracts todos, consumptions, notes, commands from voice |
+### 🤖 AI Analysis — Three-Layer Pipeline
+
+Layer 1: **Hourly Stats** — Every hour at :01, raw events → noise filter → DeepSeek AI → structured JSON (`ai.stats.hourly`). Each block contains: narrative, hourly/cumulative stats, top apps, git commits, important notifications, browser visits, consumption items, patterns. Previous 1-2 hourly blocks included as context (sliding window).
+
+Layer 2: **Daily Summary** — At 00:01 (chained from the 23:00 hourly job), reads 24 `ai.stats.hourly` blocks → AI → daily report with overview, insights, summary, and aggregated stats (`ai.summary.daily`).
+
+Layer 3: **Weekly / Monthly** — Monday 00:05 and 1st 00:10, read daily summaries → AI → trend reports (`ai.summary.weekly`, `ai.summary.monthly`).
+
+| Event Type | Frequency | Content |
+|-----------|-----------|---------|
+| `ai.stats.hourly` | Every hour :01 | Narrative + stats + git/notifications/consumption/patterns |
+| `ai.summary.daily` | 00:01 daily | Overview + insights[] + summary (Markdown) + stats{} |
+| `ai.summary.weekly` | Monday 00:05 | Weekly trends, highlights, comparisons |
+| `ai.summary.monthly` | 1st 00:10 | Monthly aggregation from weekly summaries |
+| `ai.parsed` | Real-time | Voice/text → todos, consumptions, notes, commands |
 
 ## Requirements
 
@@ -65,14 +70,19 @@ make test         # Run all tests
 ```
 zendo/
 ├── server/                    FastAPI WebSocket server + AI pipeline
-│   ├── main.py                Entry point, WS handler, REST API
-│   ├── hub.py                 Device pair connection manager
-│   ├── store.py               SQLite event store (aiosqlite, WAL)
-│   ├── scheduler.py           Cron scheduler (daily + interval)
+│   ├── main.py                FastAPI entry, WS handler, REST API, lifespan
+│   ├── hub.py                 Device pair connection hub
+│   ├── store.py               SQLite event store (aiosqlite, WAL mode)
+│   ├── scheduler.py           Cron scheduler (every_interval + every_day)
+│   ├── pipeline.py            Daily/weekly/monthly AI summary generation
+│   ├── preprocessor.py        Noise filter (5-min bucket dedup, 10 event types)
+│   ├── stats.py               Event aggregation (sliding-window sleep detection)
+│   ├── summary_store.py       LRU cache for AI summaries with DB fallback
 │   └── ai/
 │       ├── client.py          DeepSeek LLM client (Anthropic-compatible API)
-│       ├── summarizer.py      Event → human-readable summary (40+ event types)
-│       └── voice_parser.py    Voice transcript → structured data
+│       ├── hourly.py          Hourly AI stats: event→text (40+ types) + LLM call
+│       ├── voice_parser.py    Voice transcript → structured data
+│       └── utils.py           Timezone helpers (UTC+8), raw_data parser
 ├── desktop-agent/             Desktop background agent
 │   ├── main.py                Agent orchestrator
 │   ├── ws_client.py           WebSocket client + offline queue
@@ -109,12 +119,16 @@ zendo/
 |--------|------|-------------|
 | WS | `/ws/{user_id}/{device_type}` | Device WebSocket (mobile/desktop) |
 | GET | `/ping` | Health check |
-| GET | `/events/{user_id}?limit=50&cursor=` | Cursor-paginated events |
-| GET | `/overview/{user_id}?date=` | AI-generated daily overview + stat cards |
-| GET | `/stats/{user_id}?period=&with_insights=` | Aggregated statistics |
-| POST | `/summary/{user_id}/{date}` | Trigger daily summary (YYYY-MM-DD) |
-| POST | `/parse-voice/{user_id}` | Trigger voice parsing |
-| POST | `/audio/{user_id}` | Upload audio file |
+| GET | `/events/{user_id}?limit=&cursor=&type=` | Cursor-paginated events, optional type filter |
+| GET | `/events/{user_id}/hour?date=&hour=` | Raw events for a specific Beijing hour |
+| GET | `/hourly/{user_id}?date=` | All `ai.stats.hourly` blocks for a date |
+| GET | `/stats/{user_id}?period=&date=` | Aggregated stats (today uses hourly cache) |
+| GET | `/overview/{user_id}?date=` | [Compat] Overview text + stat cards from daily cache |
+| GET | `/summary/{user_id}/{period}?date=` | Cached summary (daily/weekly/monthly) |
+| POST | `/summary/{user_id}/{period}/{date}` | Trigger summary generation |
+| POST | `/summary/{user_id}/{date}` | [Backward compat] Trigger daily summary |
+| POST | `/parse-voice/{user_id}?event_id=` | Trigger voice parsing |
+| POST | `/audio/{user_id}` | Upload audio file from Android |
 | POST | `:19199/event` | Desktop agent hook/browser receiver |
 
 ## UI Design
@@ -124,10 +138,26 @@ Three-column dashboard (desktop) / 4-tab navigation (Android). Lucide SVG icons,
 ## Deployment
 
 ```bash
-bash deploy/deploy.sh    # or: make deploy
+bash deploy/deploy.sh    # Build Docker image, restart container, reload nginx
 ```
 
-Builds Docker image, starts container on `:8765`, installs nginx configs.
+The deploy script:
+1. Builds the Docker image from `server/`
+2. Replaces the `zen-do-server` container
+3. Installs nginx configs and reloads
+4. Runs a health check against the production URL
+
+**Data persistence**: The SQLite database lives in a named Docker volume `zen-do-data`, mounted at `/data` inside the container. Container restarts/replacements don't affect data. The volume source is at `/var/lib/docker/volumes/zen-do-data/_data/zendo.db`.
+
+**Where everything runs:**
+| Component | Location | Notes |
+|-----------|----------|-------|
+| Server (FastAPI) | Docker on `yuyuyu.uno` | Port 8765 internal, nginx reverse proxy |
+| nginx | Docker, `nginx-web` container | SSL via Let's Encrypt, routes in `deploy/nginx/` |
+| SQLite DB | Docker volume `zen-do-data` | `/data/zendo.db`, single-file, WAL mode |
+| Desktop Agent | User's local machine | `make run-agent`, serves Web UI at :19199 |
+| Android App | User's phone | APK installed via `./gradlew assembleDebug` |
+| Browser Extension | User's browser | Sideloaded MV3 extension |
 
 ### Production URLs
 
@@ -143,7 +173,7 @@ All endpoints connect to the same server. One config per platform:
 
 | Platform | Config | Dev | Production |
 |----------|--------|-----|------------|
-| Server | `server/config.yaml` + env | `:8765` | `:8765` |
+| Server | `server/config.yaml` + env | `:8765` | `:8765` (Docker) |
 | Desktop | `desktop-agent/agent.yaml` | `ws://localhost:8765` | `wss://yuyuyu.uno` |
 | Android | `AppConfig.kt` | `ws://10.0.2.2:8765` | `wss://yuyuyu.uno` |
 
@@ -152,24 +182,24 @@ All endpoints connect to the same server. One config per platform:
 ```yaml
 host: "0.0.0.0"
 port: 8765
-db_path: "/data/zendo.db"
+db_path: "/data/zendo.db"         # Inside Docker: /data → zen-do-data volume
 user_id: "default"
 ai:
-  api_key: "sk-..."              # DeepSeek API key
+  api_key: "sk-..."                # DeepSeek API key
   base_url: "https://api.deepseek.com/anthropic"
 ```
 
-Env overrides: `ZENDO_HOST`, `ZENDO_PORT`, `ZENDO_DB_PATH`, `ZENDO_USER_ID`, `ANTHROPIC_API_KEY`.
+Env overrides (take precedence over config.yaml): `ZENDO_HOST`, `ZENDO_PORT`, `ZENDO_DB_PATH`, `ZENDO_USER_ID`, `ANTHROPIC_API_KEY`.
 
 ### Desktop agent.yaml
 
 ```yaml
 server_url: "wss://yuyuyu.uno"
 user_id: "default"
-watch_paths:                    # Directories to watch for file edits (~/.gitignore honored)
+watch_paths:                      # Directories to watch for file edits
   - "~/code"
   - "~/projects"
-git_scan_paths:                 # Directories to scan for git repo hooks
+git_scan_paths:                   # Directories to scan for git hooks
   - "~/code"
   - "~/projects"
 ```

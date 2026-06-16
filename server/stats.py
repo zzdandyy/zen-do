@@ -205,7 +205,7 @@ def compute_stats(events: list[dict]) -> dict:
                 location_positions.append({"ts": ts, "lat": lat, "lng": lng})
 
         # ── AI summary (skip for stats) ──
-        elif event_type in ("ai.summary.daily", "ai.summary.interval", "ai.summary.weekly", "ai.summary.monthly", "ai.insight"):
+        elif event_type in ("ai.stats.hourly", "ai.summary.daily", "ai.summary.weekly", "ai.summary.monthly"):
             pass
 
     # ── Post-processing ──

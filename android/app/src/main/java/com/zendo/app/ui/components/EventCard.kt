@@ -189,10 +189,9 @@ private fun formatTitle(event: Event): String {
             }
         }
         "ai.summary.daily" -> "每日总结"
-        "ai.summary.interval" -> "时段总结"
+        "ai.stats.hourly" -> "每小时统计"
         "ai.summary.weekly" -> "周报"
         "ai.summary.monthly" -> "月报"
-        "ai.insight" -> "洞察"
 
         else -> event.eventType
     }

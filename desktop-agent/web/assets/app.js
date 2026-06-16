@@ -19,8 +19,8 @@
     'desktop.browser.idle':'coffee','desktop.media.playback':'music',
     'desktop.network.wifi_connected':'wifi','desktop.network.wifi_disconnected':'wifi-off',
     'desktop.bluetooth.devices':'bluetooth','desktop.usb.devices':'usb',
-    'ai.parsed':'sparkles','ai.summary.daily':'sparkles','ai.summary.interval':'sparkles',
-    'ai.summary.weekly':'bar-chart-2','ai.summary.monthly':'trending-up','ai.insight':'lightbulb',
+    'ai.parsed':'sparkles','ai.summary.daily':'sparkles','ai.stats.hourly':'activity',
+    'ai.summary.weekly':'bar-chart-2','ai.summary.monthly':'trending-up',
   };
   const CARD_ICONS = {
     'steps':'footprints','coding_minutes':'code-2','total_spent':'shopping-cart',
@@ -94,7 +94,12 @@
     const typeMap = { day: 'ai.summary.daily', week: 'ai.summary.weekly', month: 'ai.summary.monthly' };
     const eventType = typeMap[state.summaryType];
     const allEvents = await api(`/events/default?type=${eventType}&limit=5`);
-    const match = (allEvents.events || []).find(e => (e.timestamp || '').startsWith(state.currentDate));
+    const match = (allEvents.events || []).find(e => {
+      try {
+        const raw = typeof e.raw_data === 'string' ? JSON.parse(e.raw_data) : e.raw_data;
+        return (raw.date || '') === state.currentDate;
+      } catch (_) { return false; }
+    });
     if (match) {
       try {
         const raw = typeof match.raw_data === 'string' ? JSON.parse(match.raw_data) : match.raw_data;
@@ -350,8 +355,7 @@
       if (raw.result_type === 'note') return (d.content || '').slice(0, 60);
       return 'AI 解析';
     }
-    if (t === 'ai.insight') return (raw.insights?.length || 0) + ' 条洞察';
-    if (t === 'ai.summary.daily') return '每日总结'; if (t === 'ai.summary.interval') return '时段总结';
+    if (t === 'ai.summary.daily') return '每日总结'; if (t === 'ai.stats.hourly') return '每小时统计';
     if (t === 'ai.summary.weekly') return '周报 (' + (raw.week || '') + ')'; if (t === 'ai.summary.monthly') return '月报 (' + (raw.month || '') + ')';
     return t;
   }
