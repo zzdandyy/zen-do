@@ -198,14 +198,13 @@ async def run_snapshot(
     user_id: str,
     date_str: str,
     snapshot_label: str,
-    snapshot_cache,
     summary_cache=None,
 ) -> dict | None:
     """Run a single snapshot (called by scheduler).
 
     Snapshot labels: "09:00", "12:00", "16:00", "21:00", "00:01"
-    Only "00:01" is the daily_final that persists to DB.
-    Others are incremental and stored only in snapshot_cache.
+    Every snapshot persists to DB as ai.summary.daily (upserted).
+    For incremental mode, reads the previous state_timeline from DB.
     """
     time_range = SNAPSHOT_TIMES.get(snapshot_label)
     if not time_range:
@@ -220,9 +219,20 @@ async def run_snapshot(
 
     # Filter out AI-generated events
     raw_events = []
+    previous_timeline = None
     for row in rows:
         et = row.get("event_type", "")
-        if et.startswith("ai.summary.") or et == "ai.stats.hourly":
+        # Read previous state_timeline from existing ai.summary.daily in DB
+        if et == "ai.summary.daily":
+            raw = row.get("raw_data", "{}")
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except Exception:
+                    raw = {}
+            previous_timeline = raw.get("state_timeline")
+            continue
+        if et == "ai.stats.hourly":
             continue
         raw_events.append(row)
 
@@ -246,17 +256,9 @@ async def run_snapshot(
 
     is_final = snapshot_label == "00:01"
 
-    # Get previous timeline from cache for incremental mode
-    previous_timeline = None
-    if not is_final and snapshot_cache:
-        cached = snapshot_cache.get(user_id, date_str)
-        if cached:
-            previous_timeline = cached.get("state_timeline")
-
     return await _generate_daily_v4(
         store, user_id, date_str, summary_cache,
         is_final=is_final,
-        snapshot_cache=snapshot_cache,
         range_events=range_events,
         full_events=raw_events,
         start_local=start_local,
@@ -273,7 +275,6 @@ async def _generate_daily_v4(
     target_date: str,
     summary_cache=None,
     is_final: bool = True,
-    snapshot_cache=None,
     range_events: list[dict] | None = None,
     full_events: list[dict] | None = None,
     start_local: str = "00:00",
@@ -285,9 +286,8 @@ async def _generate_daily_v4(
     1. Fetch (or use provided) raw events
     2. Compute mechanical stats
     3. Run Sense Maker → State Timeline + Key Events
-    4. Fan-out 3 parallel LLM calls: Overview, Insights, Markdown
-    5. If is_final: store as ai.summary.daily, update caches
-       If snapshot: update snapshot_cache only
+    4. Fan-out 2 parallel LLM calls: Insights, Markdown
+    5. Upsert ai.summary.daily to DB, update summary_cache
     """
     # 1. Fetch events if not provided
     if range_events is None:
@@ -433,13 +433,6 @@ async def _generate_daily_v4(
 
     if summary_cache:
         summary_cache.put("daily", target_date, unified)
-
-    # Update snapshot cache for incremental next snapshot
-    if snapshot_cache and not is_final:
-        snapshot_cache.put(user_id, target_date, {
-            "state_timeline": state_timeline,
-            "key_events": key_events,
-        })
 
     return unified
 

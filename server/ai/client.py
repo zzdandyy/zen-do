@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -10,6 +11,16 @@ logger = logging.getLogger(__name__)
 DEFAULT_BASE_URL = os.getenv("ANTHROPIC_BASE_URL", "https://api.deepseek.com/anthropic")
 DEFAULT_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 DEFAULT_MODEL = "deepseek-v4-pro"
+
+# Retry on transient errors (5xx, rate-limit, timeout, connection)
+RETRYABLE = (
+    httpx.HTTPStatusError,
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+)
+MAX_RETRIES = 3
+RETRY_BACKOFF = [2, 4, 8]  # seconds per attempt
 
 
 def _get_config() -> tuple[str, str]:
@@ -42,7 +53,11 @@ async def call_llm(
     model: str = DEFAULT_MODEL,
     max_tokens: int | None = None,
 ) -> str:
-    """Call LLM via Anthropic-compatible API and return the text response."""
+    """Call LLM via Anthropic-compatible API and return the text response.
+
+    Retries up to 2 times (3 total attempts) on transient errors:
+    5xx, 429, timeouts, connection errors. 4xx (except 429) are not retried.
+    """
     api_key, base_url = _get_config()
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY not set and no api_key in config.yaml")
@@ -64,28 +79,52 @@ async def call_llm(
     if system:
         body["system"] = system
 
-    async with httpx.AsyncClient(timeout=180.0) as client:
-        resp = await client.post(url, headers=headers, json=body)
-        resp.raise_for_status()
-        data = resp.json()
-        logger.debug(f"LLM response: {json.dumps(data, ensure_ascii=False)[:500]}")
-        # Extract text blocks (skip thinking blocks when thinking is enabled)
-        content = data.get("content", [])
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            texts = []
-            for block in content:
-                if isinstance(block, dict):
-                    t = block.get("text", "")
-                    if t:
-                        texts.append(t)
-                elif isinstance(block, str):
-                    texts.append(block)
-            if texts:
-                return "\n".join(texts)
-        logger.error(f"Unexpected LLM response format: {json.dumps(data, ensure_ascii=False)[:500]}")
-        raise ValueError(f"Unexpected LLM response format")
+    last_error: Exception | None = None
+
+    for attempt in range(MAX_RETRIES):
+        try:
+            async with httpx.AsyncClient(timeout=180.0) as client:
+                resp = await client.post(url, headers=headers, json=body)
+                resp.raise_for_status()
+                data = resp.json()
+                logger.debug(f"LLM response: {json.dumps(data, ensure_ascii=False)[:500]}")
+                # Extract text blocks (skip thinking blocks when thinking is enabled)
+                content = data.get("content", [])
+                if isinstance(content, str):
+                    return content
+                if isinstance(content, list):
+                    texts = []
+                    for block in content:
+                        if isinstance(block, dict):
+                            t = block.get("text", "")
+                            if t:
+                                texts.append(t)
+                        elif isinstance(block, str):
+                            texts.append(block)
+                    if texts:
+                        return "\n".join(texts)
+                logger.error(f"Unexpected LLM response format: {json.dumps(data, ensure_ascii=False)[:500]}")
+                raise ValueError(f"Unexpected LLM response format")
+
+        except RETRYABLE as e:
+            last_error = e
+            # Don't retry 4xx (client errors), except 429 (rate limit)
+            if isinstance(e, httpx.HTTPStatusError):
+                status = e.response.status_code
+                if 400 <= status < 500 and status != 429:
+                    raise
+            if attempt < MAX_RETRIES - 1:
+                delay = RETRY_BACKOFF[attempt]
+                logger.warning(
+                    f"LLM call failed (attempt {attempt+1}/{MAX_RETRIES}), "
+                    f"retrying in {delay}s: {e}"
+                )
+                await asyncio.sleep(delay)
+            else:
+                logger.error(f"LLM call failed after {MAX_RETRIES} attempts: {e}")
+                raise
+
+    raise last_error  # type: ignore[misc]
 
 
 async def call_llm_json(

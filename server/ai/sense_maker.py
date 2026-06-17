@@ -5,8 +5,9 @@ calls the LLM once to produce: State Timeline (segments with time_range,
 state_label, evidence) + Key Events.
 
 The State Timeline is then used by the fan-out phase (Overview / Insights /
-Markdown) for the daily report. Only the daily_final (00:01) is persisted
-as ai.summary.daily; interim snapshots are kept in-memory via SnapshotCache.
+Markdown) for the daily report. Every snapshot persists to DB as
+ai.summary.daily; the next snapshot reads the previous state_timeline
+from DB for incremental appending.
 """
 
 import json
@@ -519,30 +520,3 @@ async def run_sense_maker(
     }
 
 
-# ── Snapshot cache ───────────────────────────────────────────────
-
-class SnapshotCache:
-    """In-memory cache for per-user-per-date snapshot state.
-
-    Stores the accumulating state_timeline + key_events between snapshots.
-    Only the 00:01 daily_final is persisted to DB; interim snapshots live here.
-    If the server restarts, the next snapshot rebuilds from scratch (full-day).
-    """
-
-    def __init__(self):
-        self._cache: dict[str, dict] = {}
-
-    def _key(self, user_id: str, date_str: str) -> str:
-        return f"{user_id}:{date_str}"
-
-    def get(self, user_id: str, date_str: str) -> dict | None:
-        """Get the current snapshot state for a user+date, or None."""
-        return self._cache.get(self._key(user_id, date_str))
-
-    def put(self, user_id: str, date_str: str, data: dict):
-        """Store snapshot state (state_timeline + key_events)."""
-        self._cache[self._key(user_id, date_str)] = data
-
-    def invalidate(self, user_id: str, date_str: str):
-        """Remove cached snapshot state."""
-        self._cache.pop(self._key(user_id, date_str), None)

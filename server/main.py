@@ -10,7 +10,6 @@ from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
-from ai.sense_maker import SnapshotCache
 from ai.utils import LOCAL_TZ, local_now, today_str, utc_range_for_local_date, utc_range_for_local_hour
 from ai.voice_parser import parse_voice
 from config import Config
@@ -32,7 +31,6 @@ hub = WsHub()
 store = EventStore(config.db_path)
 scheduler = Scheduler()
 summary_cache = SummaryCache(store)
-snapshot_cache = SnapshotCache()
 
 AUDIO_DIR = Path(config.db_path).parent / "audio"
 
@@ -42,25 +40,25 @@ AUDIO_DIR = Path(config.db_path).parent / "audio"
 async def _snapshot_0900():
     """Morning snapshot — 09:00, covers 00:00-09:00."""
     date_str = today_str()
-    await run_snapshot(store, config.user_id, date_str, "09:00", snapshot_cache, summary_cache)
+    await run_snapshot(store, config.user_id, date_str, "09:00", summary_cache)
 
 
 async def _snapshot_1200():
     """Midday snapshot — 12:00, covers 09:00-12:00."""
     date_str = today_str()
-    await run_snapshot(store, config.user_id, date_str, "12:00", snapshot_cache, summary_cache)
+    await run_snapshot(store, config.user_id, date_str, "12:00", summary_cache)
 
 
 async def _snapshot_1600():
     """Afternoon snapshot — 16:00, covers 12:00-16:00."""
     date_str = today_str()
-    await run_snapshot(store, config.user_id, date_str, "16:00", snapshot_cache, summary_cache)
+    await run_snapshot(store, config.user_id, date_str, "16:00", summary_cache)
 
 
 async def _snapshot_2100():
     """Evening snapshot — 21:00, covers 16:00-21:00."""
     date_str = today_str()
-    await run_snapshot(store, config.user_id, date_str, "21:00", snapshot_cache, summary_cache)
+    await run_snapshot(store, config.user_id, date_str, "21:00", summary_cache)
 
 
 async def _snapshot_0001():
@@ -68,7 +66,7 @@ async def _snapshot_0001():
     zone = timezone(timedelta(hours=8))
     now = datetime.now(zone)
     target_date = (now - timedelta(hours=1)).strftime("%Y-%m-%d")
-    await run_snapshot(store, config.user_id, target_date, "00:01", snapshot_cache, summary_cache)
+    await run_snapshot(store, config.user_id, target_date, "00:01", summary_cache)
 
 
 async def _weekly_job():
@@ -300,13 +298,6 @@ async def get_overview(user_id: str, date: str | None = None):
     state_timeline = cached.get("state_timeline", []) if cached else []
     key_events = cached.get("key_events", []) if cached else []
 
-    # For today without cache, try snapshot_cache for interim state_timeline
-    if target_date == today_str() and not state_timeline:
-        snap = snapshot_cache.get(user_id, target_date)
-        if snap:
-            state_timeline = snap.get("state_timeline", [])
-            key_events = snap.get("key_events", [])
-
     return {
         "date": target_date,
         "text": overview_text,
@@ -458,7 +449,6 @@ async def delete_events(
     # Invalidate cache if daily summary was deleted
     if event_type == "ai.summary.daily":
         summary_cache.invalidate("daily", date)
-        snapshot_cache.invalidate(user_id, date)
 
     return {"deleted": deleted, "event_type": event_type, "date": date, "hour": hour}
 
