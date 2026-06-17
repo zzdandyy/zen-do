@@ -77,7 +77,7 @@
       if (data) {
         state.dailyData = {
           overview: data.text,
-          stats: data.stats || {},
+          cards: data.cards || {},
           insights: data.insights || [],
           stateTimeline: data.state_timeline || [],
           keyEvents: data.key_events || [],
@@ -146,128 +146,37 @@
     const key = card.dataset.key;
     const detail = D('cardDetail');
     if (detail.dataset.activeKey === key) { detail.style.display = 'none'; detail.dataset.activeKey = ''; return; }
-    const stats = state.dailyData?.stats || {};
-    const timeline = state.dailyData?.stateTimeline || [];
-    const keyEvents = state.dailyData?.keyEvents || [];
+
+    const cards = state.dailyData?.cards || {};
     const cardDefs = {
-      steps: {label:'步数', unit:'步', value: stats.steps || 0},
-      coding_minutes: {label:'编码', unit:'', value: fmtMin(stats.coding_minutes)},
-      total_spent: {label:'消费', unit:'元', value: Math.round(stats.total_spent || 0)},
-      screen_minutes: {label:'屏幕', unit:'', value: fmtMin(stats.screen_minutes)},
-      notification_count: {label:'通知', unit:'条', value: stats.notification_count || 0},
-      sleep_hours: {label:'休息', unit:'小时', value: ((stats.sleep_hours || 0) + (stats.nap_hours || 0)).toFixed(1)},
+      steps: {label:'步数', unit:'步', icon:'footprints'},
+      coding_minutes: {label:'编码', unit:'', icon:'code-2'},
+      total_spent: {label:'消费', unit:'元', icon:'shopping-cart'},
+      screen_minutes: {label:'屏幕', unit:'', icon:'smartphone'},
+      notification_count: {label:'通知', unit:'条', icon:'bell'},
+      sleep_hours: {label:'休息', unit:'小时', icon:'moon'},
     };
-    const c = cardDefs[key];
-    if (!c) return;
+    const def = cardDefs[key];
+    if (!def) return;
+
+    const c = cards[key] || {};
+    const rawValue = c.value;
+    let displayValue;
+    if (rawValue === null || rawValue === undefined) { displayValue = '—'; }
+    else if (key === 'coding_minutes') { displayValue = fmtMin(rawValue); }
+    else if (key === 'screen_minutes') { displayValue = fmtMin(rawValue); }
+    else if (key === 'total_spent') { displayValue = '¥' + rawValue; }
+    else { displayValue = rawValue; }
+
     detail.dataset.activeKey = key; detail.style.display = 'block';
-    const iconName = CARD_ICONS[key] || 'help-circle';
-    let body = '';
-
-    // ── Sleep detail ──
-    if (key === 'sleep_hours') {
-      const sleepSegs = timeline.filter(s => s.state_label && (s.state_label.includes('睡眠') || s.state_label.includes('午休') || s.state_label.includes('小憩')));
-      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
-      if (sleepSegs.length) {
-        body += '<div class="detail-list">';
-        sleepSegs.forEach(s => {
-          const icon = s.state_label.includes('睡眠') ? 'moon' : 'sun';
-          body += '<div class="detail-item">' + iconEl(icon, 're-icon') +
-            '<span class="re-title">' + esc(s.state_label) + '</span>' +
-            '<span class="re-time">' + esc(s.time_range) + '</span></div>';
-        });
-        body += '</div>';
-      } else {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无睡眠数据</div>';
-      }
-    }
-
-    // ── Steps detail ──
-    else if (key === 'steps') {
-      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
-      const moveSegs = timeline.filter(s => s.state_label && (s.state_label.includes('步') || s.state_label.includes('通勤') || s.state_label.includes('运动')));
-      if (moveSegs.length) {
-        body += '<div class="detail-list">';
-        moveSegs.forEach(s => {
-          body += '<div class="detail-item">' + iconEl('footprints', 're-icon') +
-            '<span class="re-title">' + esc(s.state_label) + '</span>' +
-            '<span class="re-time">' + esc(s.time_range) + '</span></div>';
-        });
-        body += '</div>';
-      } else {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无步数相关状态</div>';
-      }
-    }
-
-    // ── Coding detail ──
-    else if (key === 'coding_minutes') {
-      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + (stats.coding_minutes >= 60 ? 'h' : '') + '</span></div>';
-      const codeSegs = timeline.filter(s => s.state_label && (s.state_label.includes('编码') || s.state_label.includes('代码')));
-      if (codeSegs.length) {
-        body += '<div class="detail-list">';
-        codeSegs.forEach(s => {
-          body += '<div class="detail-item">' + iconEl('code-2', 're-icon') +
-            '<span class="re-title">' + esc(s.state_label) + '</span>' +
-            '<span class="re-time">' + esc(s.time_range) + '</span></div>';
-        });
-        body += '</div>';
-      }
-      // Git events from key_events
-      const gitEvents = keyEvents.filter(ke => ke.event && (ke.event.includes('commit') || ke.event.includes('Git') || ke.event.includes('git') || ke.event.includes('提交')));
-      if (gitEvents.length) {
-        body += '<div class="re-section">Git 活动</div>';
-        gitEvents.forEach(ke => {
-          body += '<div class="detail-item">' + iconEl('git-commit', 're-icon') +
-            '<span class="re-title">' + esc(ke.event) + '</span>' +
-            '<span class="re-time">' + esc(ke.ts) + '</span></div>';
-        });
-      }
-      if (!codeSegs.length && !gitEvents.length) {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无编码数据</div>';
-      }
-    }
-
-    // ── Screen detail ──
-    else if (key === 'screen_minutes') {
-      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + (stats.screen_minutes >= 60 ? 'h' : '') + '</span></div>';
-      body += '<div class="detail-sub">手机 + 桌面使用时间</div>';
-    }
-
-    // ── Notification detail ──
-    else if (key === 'notification_count') {
-      body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
-      const notifByApp = stats.notification_by_app || [];
-      if (notifByApp.length) {
-        body += '<div class="detail-list">';
-        notifByApp.forEach(a => {
-          body += '<div class="detail-item">' + iconEl('message-circle', 're-icon') +
-            '<span class="re-title">' + esc(a.app || '?') + '</span>' +
-            '<span class="re-time">×' + a.count + '</span></div>';
-        });
-        body += '</div>';
-      } else {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无通知数据</div>';
-      }
-    }
-
-    // ── Spending detail ──
-    else if (key === 'total_spent') {
-      body = '<div class="card-detail-value">¥' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
-      const items = stats.consumption_items || [];
-      if (items.length) {
-        body += '<div class="detail-list">';
-        items.forEach(co => {
-          body += '<div class="detail-item">' + iconEl('shopping-cart', 're-icon') +
-            '<span class="re-title">' + esc(co.item || '消费') + '</span>' +
-            '<span class="re-time">¥' + (co.amount || 0) + ' ' + esc(co.ts || '') + '</span></div>';
-        });
-        body += '</div>';
-      } else {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无消费记录</div>';
-      }
-    }
+    const aiDetail = c.detail || '';
 
     detail.innerHTML =
-      '<div class="card-detail-header">' + iconEl(iconName, '') + ' ' + c.label + ' 详情</div>' + body;
+      '<div class="card-detail-header">' + iconEl(def.icon, '') + ' ' + def.label + ' 详情</div>' +
+      '<div class="card-detail-value">' + displayValue +
+        (def.unit ? '<span class="stat-unit">' + def.unit + '</span>' : '') +
+      '</div>' +
+      (aiDetail ? '<div class="detail-sub">' + esc(aiDetail) + '</div>' : '');
     if (window.lucide) lucide.createIcons();
   };
 
@@ -301,24 +210,32 @@
       D('overviewText').style.display = '';
     } else { D('overviewText').style.display = 'none'; }
 
-    // Build stat cards from stats
-    const stats = ov?.stats || {};
-    const cards = [
-      {key:'steps', icon:'footprints', label:'步数', value: stats.steps || 0, unit:'步'},
-      {key:'coding_minutes', icon:'code-2', label:'编码', value: fmtMin(stats.coding_minutes), unit:''},
-      {key:'total_spent', icon:'shopping-cart', label:'消费', value: Math.round(stats.total_spent || 0), unit:'元'},
-      {key:'screen_minutes', icon:'smartphone', label:'屏幕', value: fmtMin(stats.screen_minutes), unit:''},
-      {key:'notification_count', icon:'bell', label:'通知', value: stats.notification_count || 0, unit:'条'},
-      {key:'sleep_hours', icon:'moon', label:'休息', value: ((stats.sleep_hours || 0) + (stats.nap_hours || 0)).toFixed(1), unit:'小时'},
+    // Build stat cards from AI cards
+    const aiCards = ov?.cards || {};
+    const cardDefs = [
+      {key:'steps', icon:'footprints', label:'步数', unit:'步'},
+      {key:'coding_minutes', icon:'code-2', label:'编码', unit:''},
+      {key:'total_spent', icon:'shopping-cart', label:'消费', unit:'元'},
+      {key:'screen_minutes', icon:'smartphone', label:'屏幕', unit:''},
+      {key:'notification_count', icon:'bell', label:'通知', unit:'条'},
+      {key:'sleep_hours', icon:'moon', label:'休息', unit:'小时'},
     ];
 
-    if (cards.length) {
-      D('statsGrid').innerHTML = '<div class="stats-grid">' + cards.map(c => {
-        const iconName = CARD_ICONS[c.key] || c.icon || 'help-circle';
-        return '<div class="stat-card clickable" data-key="' + c.key + '" onclick="window._cardClick(this)">' +
+    if (cardDefs.length) {
+      D('statsGrid').innerHTML = '<div class="stats-grid">' + cardDefs.map(def => {
+        const c = aiCards[def.key] || {};
+        let rawValue = c.value;
+        let displayValue;
+        if (rawValue === null || rawValue === undefined) { displayValue = '—'; }
+        else if (def.key === 'coding_minutes') { displayValue = fmtMin(rawValue); }
+        else if (def.key === 'screen_minutes') { displayValue = fmtMin(rawValue); }
+        else if (def.key === 'total_spent') { displayValue = '¥' + rawValue; }
+        else { displayValue = rawValue; }
+        const iconName = CARD_ICONS[def.key] || def.icon || 'help-circle';
+        return '<div class="stat-card clickable" data-key="' + def.key + '" onclick="window._cardClick(this)">' +
           iconEl(iconName, 'stat-icon') +
-          '<span class="stat-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></span>' +
-          '<span class="stat-label">' + c.label + '</span></div>';
+          '<span class="stat-value">' + displayValue + '<span class="stat-unit">' + def.unit + '</span></span>' +
+          '<span class="stat-label">' + def.label + '</span></div>';
       }).join('') + '</div>';
     } else { D('statsGrid').innerHTML = ''; }
 

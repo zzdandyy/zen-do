@@ -32,40 +32,43 @@ SNAPSHOT_TIMES = {
 }
 
 
-# ── Fan-out: Overview prompt ─────────────────────────────────────
-
-OVERVIEW_SYSTEM_PROMPT = """你是 Zendo，用户的私人数据助理。根据用户的状态时间线（State Timeline）和关键事件，写 2-3 句中文概述。
-
-要求：
-- 第三人称客观陈述，禁止跟用户对话（不要出现"你"）
-- 干净简洁，不煽情不做作
-- 覆盖一天的主要活动节奏（休息、工作、通勤、娱乐等）
-- 提到 1-2 个关键数字但不要堆砌
-
-输出：纯文本，2-3 句话。不要加任何前缀或后缀。"""
-
-
 # ── Fan-out: Insights prompt ─────────────────────────────────────
 
-INSIGHTS_SYSTEM_PROMPT = """你是 Zendo，用户的私人数据助理。根据用户的状态时间线（State Timeline）、关键事件和机械统计，提取结构化洞察。
+INSIGHTS_SYSTEM_PROMPT = """你是 Zendo，用户的私人数据助理。根据用户的状态时间线（State Timeline）、关键事件和机械统计，提取结构化洞察和卡片数据。
 
-严格输出 JSON 数组：
-[
-  {"type": "health|work|consumption|anomaly|achievement", "level": "info|warning|praise", "title": "≤20字", "detail": "≤50字"}
-]
+严格输出 JSON 对象：
+{
+  "cards": {
+    "steps": {"value": 数字, "detail": "≤30字描述今天步数来源（通勤/运动/日常走动等）"},
+    "coding_minutes": {"value": 数字（分钟）, "detail": "≤30字描述编码场景和主要项目"},
+    "total_spent": {"value": 数字（元）, "detail": "≤30字消费摘要"},
+    "screen_minutes": {"value": 数字（分钟）, "detail": "≤30字描述屏幕使用分布"},
+    "notification_count": {"value": 数字, "detail": "≤30字描述通知主要来源"},
+    "sleep_hours": {"value": 数字（小时）, "detail": "≤30字描述睡眠起止时间"}
+  },
+  "insights": [
+    {"type": "health|work|consumption|anomaly|achievement", "level": "info|warning|praise", "title": "≤20字", "detail": "≤50字"}
+  ]
+}
 
-## 硬基准（必须遵守）
+## 卡片数值规则
+
+- 所有 value 必须是数字类型，不要字符串
+- 从 State Timeline 提取睡眠时长（含"睡眠"标签的段 → sleep_hours，含"午休"/"小憩"的段直接累加到 sleep_hours 的 value，detail 中分开展示："深睡Xh + 午休Xh"）
+- 从 Key Events 和 State Timeline 推断消费金额、编码时长、步数
+- 屏幕时间 = 状态段中去掉睡眠/午休段的剩余时长估算（不用机械统计的精确值）
+
+## 硬基准
 
 - 总休息时间（睡眠+午休）< 6 小时 → level: warning, type: health
 - 单次连续编码 > 90 分钟 → level: praise, type: work
 - 步数 < 2000 且非休息日 → level: info, type: health
-- 发现明显的异常行为模式 → type: anomaly
 
 ## 禁止
 
 - 心理学词汇（心流、碎片化、注意力质量、专注力、意志力）
-- 道德评判词汇（"躺平""自制力差""应该多运动""又熬夜了"）
-- 冗余或重复的洞察（2-5 条即可，宁缺毋滥）
+- 道德评判词汇
+- 2-5 条洞察即可，宁缺毋滥
 
 ## 洞察类型说明
 
@@ -83,20 +86,7 @@ MARKDOWN_DAILY_PROMPT = """你是 Zendo，用户的私人数据助理。根据�
 ## 结构
 
 ### 今日概览
-用 `## 今日概览` 开头，1-2 句话概述全天节奏。
-
-### 指标总览
-用一个 Markdown 表格展示今天核心指标：
-
-| 指标 | 数值 |
-|------|------|
-| 步数 | XXX |
-| 编码 | XXX 分钟 |
-| 屏幕 | XXX 分钟 |
-| 通知 | XXX 条 |
-| Git | XXX 次提交 |
-| 消费 | ¥XXX |
-| 休息 | X.Xh 睡眠 + X.Xh 午休 |
+用 `## 今日概览` 开头，1-2 句话概述全天节奏。不要重复罗列指标数值。
 
 ### 阶段状态重构
 用 `## 阶段状态` 开头。按时间顺序，每个状态段写一小节：
@@ -339,38 +329,32 @@ async def _generate_daily_v4(
         mech_stats=mech_stats,
     )
 
-    # 5. Fan-out: 3 parallel LLM calls
-    overview_text = None
+    # 5. Fan-out: 2 parallel LLM calls (Insights + Markdown)
+    # Overview is not needed — the markdown report already starts with "今日概览"
     insights_list = None
+    ai_cards = None
     markdown_text = None
 
-    async def fetch_overview():
-        nonlocal overview_text
-        try:
-            overview_text = await call_llm(
-                fanout_data,
-                system=OVERVIEW_SYSTEM_PROMPT,
-            )
-            overview_text = overview_text.strip()
-        except Exception as e:
-            logger.error(f"Overview LLM call failed for {target_date}: {e}")
-
     async def fetch_insights():
-        nonlocal insights_list
+        nonlocal insights_list, ai_cards
         try:
             result = await call_llm_json(
-                "请提取今天的洞察。\n\n" + fanout_data,
+                "请提取今天的洞察和卡片数据。\n\n" + fanout_data,
                 system=INSIGHTS_SYSTEM_PROMPT,
             )
-            if isinstance(result, list):
-                insights_list = result
-            elif isinstance(result, dict):
+            if isinstance(result, dict):
                 insights_list = result.get("insights", [])
+                ai_cards = result.get("cards", {})
+            elif isinstance(result, list):
+                insights_list = result
+                ai_cards = {}
             else:
                 insights_list = []
+                ai_cards = {}
         except Exception as e:
             logger.error(f"Insights LLM call failed for {target_date}: {e}")
             insights_list = []
+            ai_cards = {}
 
     async def fetch_markdown():
         nonlocal markdown_text
@@ -393,40 +377,17 @@ async def _generate_daily_v4(
         except Exception as e:
             logger.error(f"Markdown LLM call failed for {target_date}: {e}")
 
-    await asyncio.gather(fetch_overview(), fetch_insights(), fetch_markdown())
+    await asyncio.gather(fetch_insights(), fetch_markdown())
 
-    if not overview_text and not markdown_text:
+    if not markdown_text:
         return None
 
-    # 6. Extract sleep from state_timeline labels
-    sleep_hours = 0.0
-    nap_hours = 0.0
-    for seg in state_timeline:
-        label = seg.get("state_label", "")
-        time_range_str = seg.get("time_range", "")
-        try:
-            start_str, end_str = time_range_str.split("-")
-            start_h, start_m = map(int, start_str.split(":"))
-            end_h, end_m = map(int, end_str.split(":"))
-            duration_min = (end_h * 60 + end_m) - (start_h * 60 + start_m)
-            if duration_min < 0:
-                duration_min += 24 * 60
-            hours = duration_min / 60.0
-            if "睡眠" in label:
-                sleep_hours += hours
-            elif "午休" in label or "小憩" in label or "nap" in label.lower():
-                nap_hours += hours
-        except (ValueError, AttributeError):
-            continue
-
-    mech_stats["sleep_hours"] = round(sleep_hours, 1)
-    mech_stats["nap_hours"] = round(nap_hours, 1)
-
-    # 7. Build unified result
+    # 6. Build unified result
     unified = {
         "date": target_date,
         "period": "daily",
-        "overview": overview_text or "",
+        "overview": "",
+        "cards": ai_cards or {},
         "insights": insights_list or [],
         "summary": markdown_text or "",
         "stats": mech_stats,

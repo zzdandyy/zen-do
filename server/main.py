@@ -249,77 +249,68 @@ def _fmt_min(m: float) -> str:
     return f"{m:.0f}m"
 
 
-def _build_overview_cards(stats: dict) -> list[dict]:
-    """Build stat cards from stats dict."""
-    return [
-        {"key": "steps", "icon": "footprints", "label": "步数", "value": stats.get("steps", 0) or 0, "unit": "步"},
-        {"key": "coding_minutes", "icon": "code-2", "label": "编码", "value": _fmt_min(stats.get("coding_minutes", 0)), "unit": ""},
-        {"key": "total_spent", "icon": "shopping-cart", "label": "消费", "value": int(stats.get("total_spent", 0) or 0), "unit": "元"},
-        {"key": "screen_minutes", "icon": "smartphone", "label": "屏幕", "value": _fmt_min(stats.get("screen_minutes", 0)), "unit": ""},
-        {"key": "notification_count", "icon": "bell", "label": "通知", "value": stats.get("notification_count", 0) or 0, "unit": "条"},
-        {"key": "sleep_hours", "icon": "moon", "label": "睡眠", "value": round((stats.get("sleep_hours", 0) or 0) + (stats.get("nap_hours", 0) or 0), 1), "unit": "小时"},
+def _build_overview_cards(ai_cards: dict) -> list[dict]:
+    """Build stat cards from AI-generated card data. No mechanical fallback."""
+    card_defs = [
+        ("steps", "footprints", "步数", "步"),
+        ("coding_minutes", "code-2", "编码", ""),
+        ("total_spent", "shopping-cart", "消费", "元"),
+        ("screen_minutes", "smartphone", "屏幕", ""),
+        ("notification_count", "bell", "通知", "条"),
+        ("sleep_hours", "moon", "睡眠", "小时"),
     ]
+    cards = []
+    for key, icon, label, unit in card_defs:
+        c = ai_cards.get(key, {}) if ai_cards else {}
+        value = c.get("value", None) if isinstance(c, dict) else None
+        if value is None:
+            value = "—" if unit else "—"
+        elif key == "coding_minutes":
+            value = _fmt_min(value)
+        elif key == "screen_minutes":
+            value = _fmt_min(value)
+        elif key == "sleep_hours":
+            value = value  # already formatted as number
+        cards.append({
+            "key": key,
+            "icon": icon,
+            "label": label,
+            "value": value,
+            "unit": unit,
+            "detail": c.get("detail", "") if isinstance(c, dict) else "",
+        })
+    return cards
 
 
 @app.get("/overview/{user_id}")
 async def get_overview(user_id: str, date: str | None = None):
-    """Returns overview (from daily cache) + stat cards + state_timeline + insights."""
+    """Returns AI overview (cards + insights + state_timeline + key_events).
+
+    Cards are AI-generated via Insights LLM. No mechanical fallback.
+    If no AI summary exists for the date, cards will be empty.
+    """
     target_date = date or today_str()
 
     # Read from daily summary cache
     cached = await summary_cache.get(user_id, "daily", target_date)
 
     overview_text = cached.get("overview") if cached else None
+    ai_cards = cached.get("cards", {}) if cached else {}
     insights = cached.get("insights", []) if cached else []
     state_timeline = cached.get("state_timeline", []) if cached else []
     key_events = cached.get("key_events", []) if cached else []
 
-    # Cards: for today, compute from raw events; for past, use cache
-    zone = timezone(timedelta(hours=8))
-    start, end = utc_range_for_local_date(target_date)
-
-    if target_date == today_str():
-        # Today: compute stats from raw events for real-time values
-        events = await store.query_range_all(user_id, start, end)
-        raw_events = [e for e in events
-                      if not e.get("event_type", "").startswith("ai.summary.")
-                      and e.get("event_type") != "ai.stats.hourly"]
-        card_stats = compute_stats(raw_events) if raw_events else {
-            "steps": 0, "coding_minutes": 0, "total_spent": 0.0,
-            "screen_minutes": 0, "notification_count": 0,
-            "sleep_hours": 0.0, "nap_hours": 0.0,
-        }
-        # Prefer LLM-detected sleep from cache if available
-        cached_stats = cached.get("stats", {}) if cached else {}
-        if cached_stats.get("sleep_hours", 0) > 0 or cached_stats.get("nap_hours", 0) > 0:
-            card_stats["sleep_hours"] = cached_stats["sleep_hours"]
-            card_stats["nap_hours"] = cached_stats["nap_hours"]
-        # Use snapshot cache for interim state_timeline on today
-        if not state_timeline:
-            snap = snapshot_cache.get(user_id, target_date)
-            if snap:
-                state_timeline = snap.get("state_timeline", [])
-                key_events = snap.get("key_events", [])
-    else:
-        # Past: prefer cache, fallback to compute_stats
-        if cached and cached.get("stats"):
-            card_stats = cached["stats"]
-        else:
-            events = await store.query_range_all(user_id, start, end)
-            raw_events = [e for e in events
-                          if not e.get("event_type", "").startswith("ai.summary.")
-                          and e.get("event_type") != "ai.stats.hourly"]
-            card_stats = compute_stats(raw_events) if raw_events else {
-                "steps": 0, "coding_minutes": 0, "total_spent": 0.0,
-                "screen_minutes": 0, "notification_count": 0,
-                "sleep_hours": 0.0, "nap_hours": 0.0,
-            }
+    # For today without cache, try snapshot_cache for interim state_timeline
+    if target_date == today_str() and not state_timeline:
+        snap = snapshot_cache.get(user_id, target_date)
+        if snap:
+            state_timeline = snap.get("state_timeline", [])
+            key_events = snap.get("key_events", [])
 
     return {
         "date": target_date,
         "text": overview_text,
-        "cards": _build_overview_cards(card_stats),
-        "stats": card_stats,
+        "cards": _build_overview_cards(ai_cards),
         "insights": insights,
         "state_timeline": state_timeline,
         "key_events": key_events,
