@@ -148,27 +148,17 @@
     if (detail.dataset.activeKey === key) { detail.style.display = 'none'; detail.dataset.activeKey = ''; return; }
 
     const cardsArr = state.dailyData?.cards || [];
-    const cards = Array.isArray(cardsArr)
-      ? Object.fromEntries(cardsArr.map(c => [c.key, c]))
-      : cardsArr;
-
-    const c = cards[key] || {};
-    if (!c || !c.key) return;
-    const rawValue = c.value;
-    let displayValue;
-    if (rawValue === null || rawValue === undefined) { displayValue = '—'; }
-    else if (key === 'coding_minutes') { displayValue = fmtMin(rawValue); }
-    else if (key === 'screen_minutes') { displayValue = fmtMin(rawValue); }
-    else if (key === 'total_spent') { displayValue = '¥' + rawValue; }
-    else { displayValue = rawValue; }
+    const c = cardsArr.find(c => c.key === key);
+    if (!c) return;
 
     detail.dataset.activeKey = key; detail.style.display = 'block';
+    const displayValue = c.value != null ? c.value : '—';
     const aiDetail = c.detail || '';
 
     detail.innerHTML =
-      '<div class="card-detail-header">' + iconEl(def.icon, '') + ' ' + def.label + ' 详情</div>' +
+      '<div class="card-detail-header">' + iconEl(c.icon || 'help-circle', '') + ' ' + c.label + ' 详情</div>' +
       '<div class="card-detail-value">' + displayValue +
-        (def.unit ? '<span class="stat-unit">' + def.unit + '</span>' : '') +
+        (c.unit ? '<span class="stat-unit">' + c.unit + '</span>' : '') +
       '</div>' +
       (aiDetail ? '<div class="detail-sub">' + esc(aiDetail) + '</div>' : '');
     if (window.lucide) lucide.createIcons();
@@ -204,22 +194,12 @@
       D('overviewText').style.display = '';
     } else { D('overviewText').style.display = 'none'; }
 
-    // Build stat cards from AI cards (now an array from server)
-    const aiCardsArr = ov?.cards || [];
-    // Convert array to dict for lookup compatibility
-    const aiCards = Array.isArray(aiCardsArr)
-      ? Object.fromEntries(aiCardsArr.map(c => [c.key, c]))
-      : aiCardsArr;
+    // Build stat cards from AI cards (server pre-formatted values)
+    const cardsArr = ov?.cards || [];
 
-    if (aiCardsArr.length) {
-      D('statsGrid').innerHTML = '<div class="stats-grid">' + aiCardsArr.map(card => {
-        let rawValue = card.value;
-        let displayValue;
-        if (rawValue === null || rawValue === undefined) { displayValue = '—'; }
-        else if (card.key === 'coding_minutes') { displayValue = fmtMin(rawValue); }
-        else if (card.key === 'screen_minutes') { displayValue = fmtMin(rawValue); }
-        else if (card.key === 'total_spent') { displayValue = '¥' + rawValue; }
-        else { displayValue = rawValue; }
+    if (cardsArr.length) {
+      D('statsGrid').innerHTML = '<div class="stats-grid">' + cardsArr.map(card => {
+        const displayValue = card.value != null ? card.value : '—';
         const iconName = CARD_ICONS[card.key] || card.icon || 'help-circle';
         return '<div class="stat-card clickable" data-key="' + card.key + '" onclick="window._cardClick(this)">' +
           iconEl(iconName, 'stat-icon') +
