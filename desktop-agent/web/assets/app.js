@@ -147,19 +147,13 @@
     const detail = D('cardDetail');
     if (detail.dataset.activeKey === key) { detail.style.display = 'none'; detail.dataset.activeKey = ''; return; }
 
-    const cards = state.dailyData?.cards || {};
-    const cardDefs = {
-      steps: {label:'步数', unit:'步', icon:'footprints'},
-      coding_minutes: {label:'编码', unit:'', icon:'code-2'},
-      total_spent: {label:'消费', unit:'元', icon:'shopping-cart'},
-      screen_minutes: {label:'屏幕', unit:'', icon:'smartphone'},
-      notification_count: {label:'通知', unit:'条', icon:'bell'},
-      sleep_hours: {label:'休息', unit:'小时', icon:'moon'},
-    };
-    const def = cardDefs[key];
-    if (!def) return;
+    const cardsArr = state.dailyData?.cards || [];
+    const cards = Array.isArray(cardsArr)
+      ? Object.fromEntries(cardsArr.map(c => [c.key, c]))
+      : cardsArr;
 
     const c = cards[key] || {};
+    if (!c || !c.key) return;
     const rawValue = c.value;
     let displayValue;
     if (rawValue === null || rawValue === undefined) { displayValue = '—'; }
@@ -210,32 +204,27 @@
       D('overviewText').style.display = '';
     } else { D('overviewText').style.display = 'none'; }
 
-    // Build stat cards from AI cards
-    const aiCards = ov?.cards || {};
-    const cardDefs = [
-      {key:'steps', icon:'footprints', label:'步数', unit:'步'},
-      {key:'coding_minutes', icon:'code-2', label:'编码', unit:''},
-      {key:'total_spent', icon:'shopping-cart', label:'消费', unit:'元'},
-      {key:'screen_minutes', icon:'smartphone', label:'屏幕', unit:''},
-      {key:'notification_count', icon:'bell', label:'通知', unit:'条'},
-      {key:'sleep_hours', icon:'moon', label:'休息', unit:'小时'},
-    ];
+    // Build stat cards from AI cards (now an array from server)
+    const aiCardsArr = ov?.cards || [];
+    // Convert array to dict for lookup compatibility
+    const aiCards = Array.isArray(aiCardsArr)
+      ? Object.fromEntries(aiCardsArr.map(c => [c.key, c]))
+      : aiCardsArr;
 
-    if (cardDefs.length) {
-      D('statsGrid').innerHTML = '<div class="stats-grid">' + cardDefs.map(def => {
-        const c = aiCards[def.key] || {};
-        let rawValue = c.value;
+    if (aiCardsArr.length) {
+      D('statsGrid').innerHTML = '<div class="stats-grid">' + aiCardsArr.map(card => {
+        let rawValue = card.value;
         let displayValue;
         if (rawValue === null || rawValue === undefined) { displayValue = '—'; }
-        else if (def.key === 'coding_minutes') { displayValue = fmtMin(rawValue); }
-        else if (def.key === 'screen_minutes') { displayValue = fmtMin(rawValue); }
-        else if (def.key === 'total_spent') { displayValue = '¥' + rawValue; }
+        else if (card.key === 'coding_minutes') { displayValue = fmtMin(rawValue); }
+        else if (card.key === 'screen_minutes') { displayValue = fmtMin(rawValue); }
+        else if (card.key === 'total_spent') { displayValue = '¥' + rawValue; }
         else { displayValue = rawValue; }
-        const iconName = CARD_ICONS[def.key] || def.icon || 'help-circle';
-        return '<div class="stat-card clickable" data-key="' + def.key + '" onclick="window._cardClick(this)">' +
+        const iconName = CARD_ICONS[card.key] || card.icon || 'help-circle';
+        return '<div class="stat-card clickable" data-key="' + card.key + '" onclick="window._cardClick(this)">' +
           iconEl(iconName, 'stat-icon') +
-          '<span class="stat-value">' + displayValue + '<span class="stat-unit">' + def.unit + '</span></span>' +
-          '<span class="stat-label">' + def.label + '</span></div>';
+          '<span class="stat-value">' + displayValue + '<span class="stat-unit">' + (card.unit || '') + '</span></span>' +
+          '<span class="stat-label">' + card.label + '</span></div>';
       }).join('') + '</div>';
     } else { D('statsGrid').innerHTML = ''; }
 
