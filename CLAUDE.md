@@ -27,7 +27,8 @@ Three endpoints: **Android App** (event collection + timeline) ↔ **Cloud Serve
 ## Commands
 
 ```bash
-make install       # Install all Python deps
+make install       # Install server Python deps
+make install-agent # Install desktop agent deps (macOS only)
 make run-server    # Start server on :8765
 make run-agent     # Start desktop agent (tray + web UI :19199)
 make test          # Run all tests
@@ -35,13 +36,12 @@ make test-ai       # AI pipeline only (mock if no API key)
 make setup-hooks   # Install git + shell hooks
 make build         # Build all distributables → dist/  (= ./build.sh)
 make build-agent   # Package desktop agent as macOS .app
-make deploy-pm2    # Deploy server via PM2 to production
+make build-apk     # Build Android debug APK only
+make restart       # Deploy: restart PM2 server (git pull first)
 make start         # PM2 start
 make stop          # PM2 stop
-make restart       # PM2 restart
 make status        # PM2 status
 make logs          # PM2 logs
-bash deploy/deploy.sh       # Deploy (PM2 default, --docker for legacy)
 bash deploy/migrate-db-from-docker.sh  # Migrate DB from Docker to host
 cd android && ./gradlew assembleDebug  # Build Android APK alone
 ```
@@ -268,8 +268,8 @@ sqlite3 data/zendo.db "DELETE FROM events WHERE user_id='default' AND event_type
 # 4. Trigger daily summary manually
 curl -X POST http://localhost:8765/summary/default/daily/$(date +%Y-%m-%d)
 
-# 5. Deploy via PM2
-make deploy-pm2
+# 5. Deploy
+git push && make restart
 ```
 
 **Key paths:**
@@ -291,10 +291,9 @@ make deploy-pm2
 Production server runs via PM2 on yuyuyu.uno behind nginx reverse proxy (SSL via Let's Encrypt).
 
 ```bash
-make deploy-pm2     # Full PM2 deploy (install deps + start + save)
+make restart        # Deploy: restart server (run after git pull)
 make start          # Start the server
 make stop           # Stop the server
-make restart        # Restart the server
 make status         # Check PM2 status
 make logs           # Tail PM2 logs
 ```
