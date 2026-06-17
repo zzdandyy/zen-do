@@ -168,9 +168,8 @@ body {
 }
 .col:last-child { border-right: none; }
 
-.col-left   { flex: 4; }
-.col-center { flex: 3.5; }
-.col-right  { flex: 2.5; }
+.col-left   { flex: 5; }
+.col-right  { flex: 4; }
 
 /* ─── Column Header (Glassmorphism) ──────────── */
 
@@ -660,5 +659,5 @@ body {
   .col-head { position: static; backdrop-filter: none; background: transparent; }
   .col-scroll { max-height: none; overflow: visible; }
   .col-left .col-scroll { max-height: 40vh; }
-  .col-center .col-scroll { max-height: 60vh; }
+  .col .col-scroll { max-height: 50vh; }
 }

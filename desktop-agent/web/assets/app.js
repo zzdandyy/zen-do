@@ -27,17 +27,7 @@
     'steps':'footprints','coding_minutes':'code-2','total_spent':'shopping-cart',
     'screen_minutes':'smartphone','notification_count':'bell','sleep_hours':'moon',
   };
-  const STATE_ICONS = {
-    '深度睡眠': 'moon', '浅睡': 'sun-dim', '午休': 'coffee', '小憩': 'coffee',
-    '晨间浏览': 'sunrise', '通勤': 'train', '专注编码': 'code-2', '碎片切换': 'shuffle',
-    '休闲娱乐': 'gamepad-2', '用餐': 'utensils', '晚间休息': 'moon-star',
-    '会议': 'users', '协作': 'users', '运动': 'activity', '步行': 'footprints',
-  };
   function iconEl(name, cls) { return '<i data-lucide="' + name + '" class="' + (cls || '') + '"></i>'; }
-  function stateIcon(label) {
-    for (const [k, v] of Object.entries(STATE_ICONS)) { if (label.includes(k)) return v; }
-    return 'activity';
-  }
 
   const state = {
     serverUrl: localStorage.getItem('zendo_server') || window.ZENDO_API_URL || 'http://localhost:8765',
@@ -295,7 +285,6 @@
 
   function render() {
     renderSummary();
-    renderTimeline();
     renderOverview();
     if (window.lucide) lucide.createIcons();
   }
@@ -312,48 +301,6 @@
       el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') + '<br>' + (emptyLabels[state.summaryType] || '暂无') + '</div>';
       actions.style.display = state.summaryType === 'day' ? 'block' : 'none';
     }
-  }
-
-  function renderTimeline() {
-    const el = D('timelineContent'), countEl = D('eventCount');
-    if (state.loading) { el.innerHTML = Array(5).fill('<div class="skeleton"></div>').join(''); countEl.textContent = ''; return; }
-
-    const timeline = state.dailyData?.stateTimeline || [];
-    countEl.textContent = timeline.length + ' 个状态段';
-
-    if (!timeline.length) {
-      el.innerHTML = '<div class="empty-hint">' + iconEl('moon', 'empty-icon') + '还没有记录</div>';
-      return;
-    }
-
-    let html = '';
-    for (const seg of timeline) {
-      const label = seg.state_label || '未知';
-      const timeRange = seg.time_range || '';
-      const icon = stateIcon(label);
-      const evidence = seg.evidence || [];
-      const confidence = seg.confidence || '';
-
-      html += '<div class="state-segment">';
-      html += '<div class="state-segment-header">';
-      html += iconEl(icon, 'state-segment-icon');
-      html += '<span class="state-label-text">' + esc(label) + '</span>';
-      if (confidence) {
-        html += '<span class="state-confidence ' + confidence + '">' +
-          (confidence === 'high' ? '高' : confidence === 'medium' ? '中' : '低') + '</span>';
-      }
-      html += '</div>';
-      html += '<div class="state-time-range">' + esc(timeRange) + '</div>';
-      if (evidence.length) {
-        html += '<div class="state-evidence">';
-        evidence.forEach(e => {
-          html += '<span class="evidence-tag">' + esc(e) + '</span>';
-        });
-        html += '</div>';
-      }
-      html += '</div>';
-    }
-    el.innerHTML = html;
   }
 
   function renderOverview() {
