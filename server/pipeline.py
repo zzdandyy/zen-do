@@ -397,40 +397,49 @@ async def _generate_daily_v4(
     }
 
     # 8. Store / cache
+    # Upsert ai.summary.daily so frontend always sees latest data
+    # Delete any existing daily summary for this date, then insert
+    await store.db.execute(
+        "DELETE FROM events WHERE user_id = ? AND event_type = ? AND json_extract(raw_data, '$.date') = ?",
+        [user_id, "ai.summary.daily", target_date],
+    )
+    await store.db.commit()
+
+    msg = Message(
+        msg_id=str(uuid.uuid4()),
+        msg_type=MsgType.EVENT,
+        sender=Sender.SERVER,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        payload={
+            "event_id": str(uuid.uuid4()),
+            "event_type": "ai.summary.daily",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "raw": unified,
+        },
+    )
+    await store.insert(user_id, msg)
+
     if is_final:
-        # Persist as ai.summary.daily
-        msg = Message(
-            msg_id=str(uuid.uuid4()),
-            msg_type=MsgType.EVENT,
-            sender=Sender.SERVER,
-            timestamp=datetime.now(timezone.utc).isoformat(),
-            payload={
-                "event_id": str(uuid.uuid4()),
-                "event_type": "ai.summary.daily",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "raw": unified,
-            },
-        )
-        await store.insert(user_id, msg)
         logger.info(
             f"Daily v4: stored ai.summary.daily for {target_date} "
             f"({len(state_timeline)} states, {len(key_events)} key events, "
             f"summary {len(markdown_text or '')} chars)"
         )
-
-        if summary_cache:
-            summary_cache.put("daily", target_date, unified)
     else:
-        # Interim snapshot: cache only
-        if snapshot_cache:
-            snapshot_cache.put(user_id, target_date, {
-                "state_timeline": state_timeline,
-                "key_events": key_events,
-            })
         logger.info(
             f"Snapshot {start_local}-{end_local} for {target_date}: "
-            f"{len(state_timeline)} states, {len(key_events)} key events"
+            f"{len(state_timeline)} states, {len(key_events)} key events → DB upserted"
         )
+
+    if summary_cache:
+        summary_cache.put("daily", target_date, unified)
+
+    # Update snapshot cache for incremental next snapshot
+    if snapshot_cache and not is_final:
+        snapshot_cache.put(user_id, target_date, {
+            "state_timeline": state_timeline,
+            "key_events": key_events,
+        })
 
     return unified
 
