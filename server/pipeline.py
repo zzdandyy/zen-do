@@ -1,7 +1,10 @@
-"""Unified AI generation pipeline.
+"""Unified AI generation pipeline — v4.
 
-Daily reads ai.stats.hourly blocks, weekly/monthly read summary text.
-Daily uses two separate AI calls: one for pure Markdown summary, one for structured overview+insights.
+Daily: Sense Maker LLM → 3-way fan-out (Overview / Insights / Markdown).
+Weekly/Monthly: read from daily summary text, single AI call.
+
+Snapshot schedule: 09:00, 12:00, 16:00, 21:00 (incremental, in-memory only),
+00:01 (full-day final, persisted as ai.summary.daily).
 """
 
 import asyncio
@@ -11,88 +14,131 @@ import uuid
 from datetime import datetime, timezone, timedelta
 
 from ai.client import call_llm, call_llm_json
-from ai.hourly import _format_event
+from ai.sense_maker import run_sense_maker
 from ai.utils import LOCAL_TZ, local_now, utc_range_for_local_date, today_str
 from models import Message, MsgType, Sender
-from preprocessor import EventPreprocessor
+from stats import compute_stats
 
 logger = logging.getLogger(__name__)
 
-preprocessor = EventPreprocessor()
+# ── Snapshot time → label and range ──────────────────────────────
 
-# ── Daily: Summary (pure Markdown) ────────────────────────────
-
-DAILY_SUMMARY_PROMPT = """你是 Zendo，用户的私人数据助理。根据全天手机+电脑的预处理数据，写一份日终总结。
-
-小时 AI 负责归纳"这一刻发生了什么"。你的工作是回答"今天是个什么样的一天"——把离散事件串联成故事。
-
-## 输出
-
-纯 Markdown 文本（不要 JSON，不要代码块），直接展示给用户。
-
-## 写作要求
-
-找到一天的主线，分出章节，让读者感受到节奏。像给朋友讲今天发生了什么。
-
-**结构**
-- 用 `## 今日时间线` 作为主标题
-- 章节标题：emoji + 平实描述 + 时间范围，如「### 💻 下午编码 (13:30 - 18:36)」
-- 章节内用 `**时间点**` 标记关键转折
-- 章节之间用 `---` 分隔
-- 结尾用「### ⚡ 特别亮点」收束
-
-**原则**
-- 把零散事件还原成行为片段，不要逐条罗列时间线
-- 用具体名称（App 名、Git 提交内容、域名），不说"做了一些开发工作"
-- 用数据做合理推断，不评判不嫌弃
-- 不脑补数据没有的事情。你看到的是行为和数字，不是用户的动机
-- 合上屏幕不等于午休。十几分钟的间隙可能只是离开电脑接水、去洗手间、休息一下。只有 30 分钟以上的连续熄屏/锁屏才可能是午休
-- 不要直接抄小时 AI 的 narrative。小时 AI 只看了单小时数据，你看了全天时间线，你应该比它更准确
-
-**禁止**
-油腻词汇（马拉松、心流、鏖战、高光等）、道德评判（"躺平""自制力差"）、叙事里报数字（"走了 700 步"）
-"""
-
-# ── Daily: Overview + Insights (structured JSON) ──────────────
-
-DAILY_OVERVIEW_PROMPT = """你是 Zendo，用户的私人数据助理。根据全天手机+电脑的预处理数据，提取关键信息和洞察。
-
-严格输出 JSON:
-
-{
-  "overview": "2-3句中文概述",
-  "sleep_periods": [
-    {"start": "HH:MM", "end": "HH:MM", "type": "sleep|nap", "confidence": "high|medium|low"}
-  ],
-  "consumption_items": [
-    {"ts": "HH:MM", "item": "商品/服务名", "amount": 12.50}
-  ],
-  "insights": [
-    {"type": "health|work|consumption|anomaly|achievement", "level": "info|warning|praise", "title": "≤20字", "detail": "≤50字"}
-  ]
+SNAPSHOT_TIMES = {
+    "09:00": ("00:00", "09:00"),
+    "12:00": ("09:00", "12:00"),
+    "16:00": ("12:00", "16:00"),
+    "21:00": ("16:00", "21:00"),
+    "00:01": ("21:00", "24:00"),
 }
 
-### sleep_periods
 
-从事件时间线中识别睡眠和午休。判断依据：屏幕熄灭/锁屏的连续时长、步数是否为零、环境光亮度。
+# ── Fan-out: Overview prompt ─────────────────────────────────────
 
-**只有连续 30 分钟以上的熄屏/锁屏才可能是 nap 或 sleep。** 不到 30 分钟的间隙只是离开电脑，不算睡眠。夜间 >4h → sleep。午间 30min-3h → nap。不满足时长条件的一律不放入 sleep_periods。
+OVERVIEW_SYSTEM_PROMPT = """你是 Zendo，用户的私人数据助理。根据用户的状态时间线（State Timeline）和关键事件，写 2-3 句中文概述。
 
-### consumption_items
+要求：
+- 第三人称客观陈述，禁止跟用户对话（不要出现"你"）
+- 干净简洁，不煽情不做作
+- 覆盖一天的主要活动节奏（休息、工作、通勤、娱乐等）
+- 提到 1-2 个关键数字但不要堆砌
 
-从全天通知中提取消费记录。只看那些明确写了金额的支付通知（微信支付、美团订单、滴滴行程等）。amount 必须是通知里明确写的数字。没有就空数组。不要推测金额。
+输出：纯文本，2-3 句话。不要加任何前缀或后缀。"""
 
-### 要求
 
-- overview: 干净、不煽情。insights: 2-5 条，覆盖不同 type
-- 用数据做合理分析，诚实指出异常。不脑补数据没有的事情
-- 禁止心理学词汇（心流、碎片化、注意力质量）"""
+# ── Fan-out: Insights prompt ─────────────────────────────────────
 
-# ── Weekly / Monthly (keep unified) ───────────────────────────
+INSIGHTS_SYSTEM_PROMPT = """你是 Zendo，用户的私人数据助理。根据用户的状态时间线（State Timeline）、关键事件和机械统计，提取结构化洞察。
+
+严格输出 JSON 数组：
+[
+  {"type": "health|work|consumption|anomaly|achievement", "level": "info|warning|praise", "title": "≤20字", "detail": "≤50字"}
+]
+
+## 硬基准（必须遵守）
+
+- 总休息时间（睡眠+午休）< 6 小时 → level: warning, type: health
+- 单次连续编码 > 90 分钟 → level: praise, type: work
+- 步数 < 2000 且非休息日 → level: info, type: health
+- 发现明显的异常行为模式 → type: anomaly
+
+## 禁止
+
+- 心理学词汇（心流、碎片化、注意力质量、专注力、意志力）
+- 道德评判词汇（"躺平""自制力差""应该多运动""又熬夜了"）
+- 冗余或重复的洞察（2-5 条即可，宁缺毋滥）
+
+## 洞察类型说明
+
+- health: 睡眠、运动、休息相关
+- work: 编码、会议、产出相关
+- consumption: 消费、支付相关
+- anomaly: 异常行为、数据异常
+- achievement: 成就、里程碑"""
+
+
+# ── Fan-out: Markdown daily report prompt ────────────────────────
+
+MARKDOWN_DAILY_PROMPT = """你是 Zendo，用户的私人数据助理。根据用户全天的状态时间线（State Timeline）、关键事件和机械统计，写一份完整的日终总结（Markdown 格式）。
+
+## 结构
+
+### 今日概览
+用 `## 今日概览` 开头，1-2 句话概述全天节奏。
+
+### 指标总览
+用一个 Markdown 表格展示今天核心指标：
+
+| 指标 | 数值 |
+|------|------|
+| 步数 | XXX |
+| 编码 | XXX 分钟 |
+| 屏幕 | XXX 分钟 |
+| 通知 | XXX 条 |
+| Git | XXX 次提交 |
+| 消费 | ¥XXX |
+| 休息 | X.Xh 睡眠 + X.Xh 午休 |
+
+### 阶段状态重构
+用 `## 阶段状态` 开头。按时间顺序，每个状态段写一小节：
+
+「### emoji + 状态标签 + 时间范围」
+
+小节内：2-4 句话描述这段时间的行为和关键事件。把零散事件还原成行为片段。
+
+emoji 映射参考：
+- 深度睡眠 → 😴
+- 浅睡/午休 → 💤
+- 晨间浏览 → 🌅
+- 通勤 → 🚇
+- 专注编码 → 💻
+- 碎片切换 → 🔀
+- 休闲娱乐 → 🎮
+- 用餐 → 🍽️
+- 晚间休息 → 🌙
+- 会议/协作 → 🤝
+- 运动/步行 → 🏃
+- 其他 → 📌
+
+### 特别亮点
+用 `## ⚡ 特别亮点` 收束，1-2 条值得关注的数据或行为。
+
+## 写作原则
+
+- 把零散事件还原成行为片段，不要逐条罗列
+- 用具体名称（App 名、Git 提交信息），不说"做了一些开发工作"
+- 不脑补。你看到的是行为和数字，不是用户的动机
+- 叙事不报数字（数值汇总表里已经展示过了）
+- 禁止油腻词汇（马拉松、心流、鏖战、高光等）
+- 禁止道德评判
+
+输出：纯 Markdown 文本（不要 JSON，不要代码块）。"""
+
+
+# ── Weekly / Monthly (keep unified) ──────────────────────────────
 
 WEEKLY_SYSTEM_PROMPT = """你是 Zendo，个人数据分析师。用户是程序员。
 
-根据一周每天的结构化数据摘要，生成周报。
+根据一周每天的 AI 日终总结，生成周报。
 
 输出 JSON:
 {
@@ -102,15 +148,14 @@ WEEKLY_SYSTEM_PROMPT = """你是 Zendo，个人数据分析师。用户是程序
 }
 
 ## 周报要求
-- 按天回顾（每天1-2句）
+- 按天回顾（每天1-2句，基于日终总结）
 - 本周关键指标总量：编码时间、步数、消费、睡眠
-- 与上周对比
 - 发现趋势和异常
-- 提出下周改进建议"""
+- 提出下周改进建议（1-2条即可，不要唠叨）"""
 
 MONTHLY_SYSTEM_PROMPT = """你是 Zendo，个人数据分析师。用户是程序员。
 
-根据一个月各周的结构化数据摘要，生成月报。
+根据一个月各周的 AI 周报，生成月报。
 
 输出 JSON:
 {
@@ -120,20 +165,20 @@ MONTHLY_SYSTEM_PROMPT = """你是 Zendo，个人数据分析师。用户是程�
 }
 
 ## 月报要求
-- 按周回顾（每周1-2句）
+- 按周回顾（每周1-2句，基于周报）
 - 月度关键指标趋势
 - 识别月度工作主题和产出
 - 运动、消费、睡眠等生活维度
 - 下月展望"""
 
 PROMPTS = {
-    "daily": DAILY_OVERVIEW_PROMPT,  # kept for backward compat (weekly/monthly still use unified)
+    "daily": MARKDOWN_DAILY_PROMPT,
     "weekly": WEEKLY_SYSTEM_PROMPT,
     "monthly": MONTHLY_SYSTEM_PROMPT,
 }
 
-# ── Pipeline ─────────────────────────────────────────────────
 
+# ── Pipeline entry points ────────────────────────────────────────
 
 async def generate_summary(
     store, user_id: str, period: str, target_date: str, summary_cache=None
@@ -149,77 +194,372 @@ async def generate_summary(
 
     Returns:
         dict with keys: date, period, overview, insights, summary, stats,
-                        event_count, noise_count, patterns
+                        state_timeline, key_events
     """
-    # ── Daily: read from hourly blocks, split into two AI calls ──
     if period == "daily":
-        return await _generate_daily_from_hourly(store, user_id, target_date, summary_cache)
+        return await _generate_daily_v4(store, user_id, target_date, summary_cache, is_final=True)
 
-    # ── Weekly / Monthly: read from daily/weekly summary text ──
-    events = await _fetch_events(store, user_id, period, target_date)
-    if not events:
-        logger.info(f"Pipeline: no events for {period} {target_date}")
+    # ── Weekly / Monthly: read from daily/weekly summary events ──
+    return await _generate_weekly_monthly(store, user_id, period, target_date, summary_cache)
+
+
+async def run_snapshot(
+    store,
+    user_id: str,
+    date_str: str,
+    snapshot_label: str,
+    snapshot_cache,
+    summary_cache=None,
+) -> dict | None:
+    """Run a single snapshot (called by scheduler).
+
+    Snapshot labels: "09:00", "12:00", "16:00", "21:00", "00:01"
+    Only "00:01" is the daily_final that persists to DB.
+    Others are incremental and stored only in snapshot_cache.
+    """
+    time_range = SNAPSHOT_TIMES.get(snapshot_label)
+    if not time_range:
+        logger.error(f"Unknown snapshot label: {snapshot_label}")
         return None
 
-    # 2. Preprocess
-    processed = preprocessor.process(events, target_date)
+    start_local, end_local = time_range
 
-    # 3. Build prompt
-    system_prompt = PROMPTS.get(period, WEEKLY_SYSTEM_PROMPT)
+    # Fetch all events for today so far
+    day_start, day_end = utc_range_for_local_date(date_str)
+    rows = await store.query_range_all(user_id, day_start, day_end)
 
-    if period == "weekly":
-        user_prompt = (
-            f"以下是本周 ({target_date}) 每天的数据摘要:\n\n"
-            f"{processed.prompt_context}\n\n"
-            f"请生成本周周报。"
+    # Filter out AI-generated events
+    raw_events = []
+    for row in rows:
+        et = row.get("event_type", "")
+        if et.startswith("ai.summary.") or et == "ai.stats.hourly":
+            continue
+        raw_events.append(row)
+
+    # Filter events within the snapshot time range
+    zone = timezone(timedelta(hours=8))
+    range_start = datetime.fromisoformat(f"{date_str}T{start_local}:00").replace(tzinfo=zone)
+    range_end = datetime.fromisoformat(f"{date_str}T{end_local}:00").replace(tzinfo=zone)
+
+    range_start_utc = range_start.astimezone(timezone.utc)
+    range_end_utc = range_end.astimezone(timezone.utc)
+
+    range_events = []
+    for e in raw_events:
+        ts_str = e.get("timestamp", "")
+        try:
+            ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            if range_start_utc <= ts < range_end_utc:
+                range_events.append(e)
+        except (ValueError, TypeError):
+            continue
+
+    is_final = snapshot_label == "00:01"
+
+    # Get previous timeline from cache for incremental mode
+    previous_timeline = None
+    if not is_final and snapshot_cache:
+        cached = snapshot_cache.get(user_id, date_str)
+        if cached:
+            previous_timeline = cached.get("state_timeline")
+
+    return await _generate_daily_v4(
+        store, user_id, date_str, summary_cache,
+        is_final=is_final,
+        snapshot_cache=snapshot_cache,
+        range_events=range_events,
+        full_events=raw_events,
+        start_local=start_local,
+        end_local=end_local,
+        previous_timeline=previous_timeline,
+    )
+
+
+# ── Internal: Daily v4 ───────────────────────────────────────────
+
+async def _generate_daily_v4(
+    store,
+    user_id: str,
+    target_date: str,
+    summary_cache=None,
+    is_final: bool = True,
+    snapshot_cache=None,
+    range_events: list[dict] | None = None,
+    full_events: list[dict] | None = None,
+    start_local: str = "00:00",
+    end_local: str = "24:00",
+    previous_timeline: list[dict] | None = None,
+) -> dict | None:
+    """Generate daily summary using Sense Maker + Fan-out.
+
+    1. Fetch (or use provided) raw events
+    2. Compute mechanical stats
+    3. Run Sense Maker → State Timeline + Key Events
+    4. Fan-out 3 parallel LLM calls: Overview, Insights, Markdown
+    5. If is_final: store as ai.summary.daily, update caches
+       If snapshot: update snapshot_cache only
+    """
+    # 1. Fetch events if not provided
+    if range_events is None:
+        day_start, day_end = utc_range_for_local_date(target_date)
+        rows = await store.query_range_all(user_id, day_start, day_end)
+        range_events = []
+        for row in rows:
+            et = row.get("event_type", "")
+            if et.startswith("ai.summary.") or et == "ai.stats.hourly":
+                continue
+            range_events.append(row)
+
+    if not range_events:
+        logger.info(f"Daily v4: no events for {target_date}")
+        return None
+
+    events_for_stats = full_events if full_events else range_events
+
+    # 2. Compute mechanical stats
+    mech_stats = compute_stats(events_for_stats)
+
+    # 3. Sense Maker
+    sense_result = await run_sense_maker(
+        events=range_events,
+        start_local=start_local,
+        end_local=end_local,
+        mechanical_stats=mech_stats,
+        previous_timeline=previous_timeline,
+    )
+
+    state_timeline = sense_result["state_timeline"]
+    key_events = sense_result["key_events"]
+
+    # 4. Build fan-out data prompt
+    fanout_data = _build_fanout_data_prompt(
+        target_date=target_date,
+        state_timeline=state_timeline,
+        key_events=key_events,
+        mech_stats=mech_stats,
+    )
+
+    # 5. Fan-out: 3 parallel LLM calls
+    overview_text = None
+    insights_list = None
+    markdown_text = None
+
+    async def fetch_overview():
+        nonlocal overview_text
+        try:
+            overview_text = await call_llm(
+                fanout_data,
+                system=OVERVIEW_SYSTEM_PROMPT,
+            )
+            overview_text = overview_text.strip()
+        except Exception as e:
+            logger.error(f"Overview LLM call failed for {target_date}: {e}")
+
+    async def fetch_insights():
+        nonlocal insights_list
+        try:
+            result = await call_llm_json(
+                "请提取今天的洞察。\n\n" + fanout_data,
+                system=INSIGHTS_SYSTEM_PROMPT,
+            )
+            if isinstance(result, list):
+                insights_list = result
+            elif isinstance(result, dict):
+                insights_list = result.get("insights", [])
+            else:
+                insights_list = []
+        except Exception as e:
+            logger.error(f"Insights LLM call failed for {target_date}: {e}")
+            insights_list = []
+
+    async def fetch_markdown():
+        nonlocal markdown_text
+        try:
+            markdown_text = await call_llm(
+                fanout_data,
+                system=MARKDOWN_DAILY_PROMPT,
+            )
+            if markdown_text:
+                # Strip code blocks if the model wraps it
+                text = markdown_text.strip()
+                if text.startswith("```"):
+                    lines = text.split("\n")
+                    if lines[-1].strip() == "```":
+                        lines = lines[1:-1]
+                    else:
+                        lines = lines[1:]
+                    text = "\n".join(lines)
+                markdown_text = text
+        except Exception as e:
+            logger.error(f"Markdown LLM call failed for {target_date}: {e}")
+
+    await asyncio.gather(fetch_overview(), fetch_insights(), fetch_markdown())
+
+    if not overview_text and not markdown_text:
+        return None
+
+    # 6. Extract sleep from state_timeline labels
+    sleep_hours = 0.0
+    nap_hours = 0.0
+    for seg in state_timeline:
+        label = seg.get("state_label", "")
+        time_range_str = seg.get("time_range", "")
+        try:
+            start_str, end_str = time_range_str.split("-")
+            start_h, start_m = map(int, start_str.split(":"))
+            end_h, end_m = map(int, end_str.split(":"))
+            duration_min = (end_h * 60 + end_m) - (start_h * 60 + start_m)
+            if duration_min < 0:
+                duration_min += 24 * 60
+            hours = duration_min / 60.0
+            if "睡眠" in label:
+                sleep_hours += hours
+            elif "午休" in label or "小憩" in label or "nap" in label.lower():
+                nap_hours += hours
+        except (ValueError, AttributeError):
+            continue
+
+    mech_stats["sleep_hours"] = round(sleep_hours, 1)
+    mech_stats["nap_hours"] = round(nap_hours, 1)
+
+    # 7. Build unified result
+    unified = {
+        "date": target_date,
+        "period": "daily",
+        "overview": overview_text or "",
+        "insights": insights_list or [],
+        "summary": markdown_text or "",
+        "stats": mech_stats,
+        "state_timeline": state_timeline,
+        "key_events": key_events,
+        "event_count": len(events_for_stats),
+    }
+
+    # 8. Store / cache
+    if is_final:
+        # Persist as ai.summary.daily
+        msg = Message(
+            msg_id=str(uuid.uuid4()),
+            msg_type=MsgType.EVENT,
+            sender=Sender.SERVER,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            payload={
+                "event_id": str(uuid.uuid4()),
+                "event_type": "ai.summary.daily",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "raw": unified,
+            },
         )
-    elif period == "monthly":
-        user_prompt = (
-            f"以下是本月 ({target_date}) 各周的数据摘要:\n\n"
-            f"{processed.prompt_context}\n\n"
-            f"请生成本月月报。"
+        await store.insert(user_id, msg)
+        logger.info(
+            f"Daily v4: stored ai.summary.daily for {target_date} "
+            f"({len(state_timeline)} states, {len(key_events)} key events, "
+            f"summary {len(markdown_text or '')} chars)"
         )
+
+        if summary_cache:
+            summary_cache.put("daily", target_date, unified)
     else:
-        user_prompt = (
-            f"以下是今天 ({target_date}) 的完整数据。\n\n"
-            f"{processed.prompt_context}\n\n"
-            f"请生成今天的日终总结。"
+        # Interim snapshot: cache only
+        if snapshot_cache:
+            snapshot_cache.put(user_id, target_date, {
+                "state_timeline": state_timeline,
+                "key_events": key_events,
+            })
+        logger.info(
+            f"Snapshot {start_local}-{end_local} for {target_date}: "
+            f"{len(state_timeline)} states, {len(key_events)} key events"
         )
 
-    # 4. Single AI call
-    try:
-        result = await call_llm_json(
-            user_prompt,
-            system=system_prompt,
-        )
-    except Exception as e:
-        logger.error(f"Pipeline AI call failed for {period} {target_date}: {e}")
+    return unified
+
+
+# ── Internal: Weekly / Monthly ───────────────────────────────────
+
+async def _generate_weekly_monthly(
+    store, user_id: str, period: str, target_date: str, summary_cache=None
+) -> dict | None:
+    """Generate weekly or monthly summary from daily/weekly summary text.
+
+    Reads existing ai.summary.{daily|weekly} events, concatenates their
+    overview + summary text, and feeds to a single LLM call.
+    """
+    # Determine source period and date range
+    if period == "weekly":
+        source_type = "ai.summary.daily"
+        # Monday to Sunday
+        from datetime import date as date_type
+        d = date_type.fromisoformat(target_date)
+        monday = d - timedelta(days=d.weekday())
+        sunday = monday + timedelta(days=6)
+        start, _ = utc_range_for_local_date(monday.isoformat())
+        _, end = utc_range_for_local_date(sunday.isoformat())
+        source_label = "每日"
+    elif period == "monthly":
+        source_type = "ai.summary.weekly"
+        month_start = f"{target_date[:4]}-{target_date[5:7]}-01"
+        start, _ = utc_range_for_local_date(month_start)
+        end = None  # open-ended
+        source_label = "每周"
+    else:
         return None
 
-    # 5. Build unified result
+    # Fetch source summary events
+    rows = await store.query_range_all(user_id, start, end)
+    summaries: list[dict] = []
+    for row in rows:
+        et = row.get("event_type", "")
+        if et != source_type:
+            continue
+        raw = row.get("raw_data", "{}")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:
+                continue
+        summaries.append(raw)
+
+    if not summaries:
+        logger.info(f"{period}: no {source_type} events for {target_date}")
+        return None
+
+    # Build prompt from summary texts
+    prompt_parts = [f"以下是{target_date}期间各{source_label}的数据摘要：\n"]
+    for s in summaries:
+        date = s.get("date", "?")
+        overview = s.get("overview", "")
+        summary = s.get("summary", "")
+        prompt_parts.append(f"## {date}")
+        if overview:
+            prompt_parts.append(f"概述: {overview}")
+        if summary:
+            # Truncate very long summaries
+            prompt_parts.append(summary[:2000])
+        prompt_parts.append("")
+
+    system_prompt = PROMPTS.get(period, WEEKLY_SYSTEM_PROMPT)
+    user_prompt = "\n".join(prompt_parts)
+    user_prompt += f"\n请生成{target_date}的{'周报' if period == 'weekly' else '月报'}。"
+
+    try:
+        result = await call_llm_json(user_prompt, system=system_prompt)
+    except Exception as e:
+        logger.error(f"{period} AI call failed for {target_date}: {e}")
+        return None
+
     unified = {
         "date": target_date,
         "period": period,
-        "overview": result.get("overview") if isinstance(result, dict) else None,
+        "overview": result.get("overview", "") if isinstance(result, dict) else "",
         "insights": result.get("insights", []) if isinstance(result, dict) else [],
         "summary": result.get("summary", "") if isinstance(result, dict) else "",
-        "stats": processed.stats,
-        "event_count": processed.total_events - processed.noise_events,
-        "noise_count": processed.noise_events,
-        "patterns": [
-            {
-                "type": p.type,
-                "start_time": p.start_time,
-                "end_time": p.end_time,
-                "duration_minutes": p.duration_minutes,
-                "confidence": p.confidence,
-                "description": p.description,
-            }
-            for p in processed.patterns
-        ],
+        "stats": {},
+        "state_timeline": [],
+        "key_events": [],
+        "event_count": len(summaries),
     }
 
-    # 6. Store in DB as ai.summary.{period} event
+    # Store in DB
     event_type = f"ai.summary.{period}"
     msg = Message(
         msg_id=str(uuid.uuid4()),
@@ -236,270 +576,73 @@ async def generate_summary(
     await store.insert(user_id, msg)
     logger.info(
         f"Pipeline: generated {event_type} for {target_date} "
-        f"({unified['event_count']} events, {len(unified['summary'])} chars)"
+        f"({len(summaries)} sources, summary {len(unified['summary'])} chars)"
     )
 
-    # 7. Update cache if provided
     if summary_cache:
         summary_cache.put(period, target_date, unified)
 
     return unified
 
 
-async def _fetch_events(store, user_id: str, period: str, target_date: str) -> list[dict]:
-    """Fetch events for the given period using range queries."""
-    if period == "daily":
-        start, end = utc_range_for_local_date(target_date)
-        return await store.query_range_all(user_id, start, end)
+# ── Helpers ──────────────────────────────────────────────────────
 
-    elif period == "weekly":
-        # Monday to Sunday
-        from datetime import date as date_type
-        d = date_type.fromisoformat(target_date)
-        monday = d - timedelta(days=d.weekday())
-        sunday = monday + timedelta(days=6)
-        start, _ = utc_range_for_local_date(monday.isoformat())
-        _, end = utc_range_for_local_date(sunday.isoformat())
-        return await store.query_range_all(user_id, start, end)
+def _build_fanout_data_prompt(
+    target_date: str,
+    state_timeline: list[dict],
+    key_events: list[dict],
+    mech_stats: dict,
+) -> str:
+    """Build the shared data prompt for fan-out LLM calls."""
+    parts = []
+    parts.append(f"日期: {target_date}")
+    parts.append("")
 
-    elif period == "monthly":
-        # Full month
-        month_start = f"{target_date[:4]}-{target_date[5:7]}-01"
-        start, _ = utc_range_for_local_date(month_start)
-        return await store.query_range_all(user_id, start)  # open-ended
+    # Mechanical stats
+    parts.append("## 机械统计")
+    parts.append(f"- 步数: {mech_stats.get('steps', 0)}")
+    parts.append(f"- 编码: {mech_stats.get('coding_minutes', 0):.0f} 分钟")
+    parts.append(f"- 屏幕: {mech_stats.get('screen_minutes', 0):.0f} 分钟")
+    parts.append(f"- 通知: {mech_stats.get('notification_count', 0)} 条")
+    parts.append(f"- Git: {mech_stats.get('git_commits', 0)} 次提交")
+    spent = mech_stats.get("total_spent", 0)
+    if spent > 0:
+        parts.append(f"- 消费: ¥{spent:.2f}")
 
-    return []
-
-
-def _build_daily_data_prompt(target_date: str, blocks: list[dict], events: list[dict] | None = None) -> str:
-    """Build the shared data prompt from hourly blocks + raw event timeline."""
-    prompt_parts = [f"日期: {target_date}"]
-    prompt_parts.append(f"小时统计块: {len(blocks)} 个（{blocks[0].get('hour', '?')}:00 — {blocks[-1].get('hour', '?')}:00）")
-    prompt_parts.append("")
-
-    # ── Raw event timeline (key events only, before hourly summaries) ──
-    if events:
-        signal_types = {
-            "desktop.git.commit", "desktop.git.merge", "desktop.browser.visit",
-            "desktop.app.foreground", "desktop.file.edit", "desktop.clipboard.copy",
-            "desktop.system.lock", "desktop.system.unlock",
-            "android.notification.posted", "android.usage.foreground",
-            "android.device.screen_on", "android.device.screen_off", "android.device.unlock",
-            "android.sensor.steps", "android.sensor.ambient", "android.device.brightness",
-            "android.network.wifi_connected", "android.network.wifi_disconnected",
-            "desktop.network.wifi_connected", "desktop.network.wifi_disconnected",
-            "mobile.voice", "android.telephony.call",
-        }
-        lines = []
-        for e in events:
-            et = e.get("event_type", "")
-            if et not in signal_types:
-                continue
-            line = _format_event(e)
-            if line:
-                lines.append(line)
-        if lines:
-            prompt_parts.append("## 原始事件时间线")
-            prompt_parts.append("\n".join(lines))
-            prompt_parts.append("")
-
-    # Aggregate cumulative stats from the last block
-    last_block = blocks[-1]
-    raw_stats = last_block.get("raw_stats", {})
-    cumulative = last_block.get("cumulative", {})
-    final_stats = {**raw_stats, **cumulative}
-
-    # ── Stats table ──
-    prompt_parts.append("## 全天累计统计")
-    prompt_parts.append(f"- 步数: {cumulative.get('steps', 0)}")
-    prompt_parts.append(f"- 编码: {cumulative.get('coding_minutes', 0):.1f}min")
-    prompt_parts.append(f"- 屏幕: {cumulative.get('screen_minutes', 0):.1f}min")
-    prompt_parts.append(f"- 通知: {cumulative.get('notification_count', 0)}条")
-    prompt_parts.append(f"- Git: {cumulative.get('git_commits', 0)}次提交")
-    prompt_parts.append(f"- 休息: {cumulative.get('rest_minutes', 0):.0f}min")
-    top_apps = raw_stats.get('top_apps', [])
+    top_apps = mech_stats.get("top_apps", [])
     if top_apps:
         apps_str = ", ".join(f"{a['name']} {a['minutes']}min" for a in top_apps[:8])
-        prompt_parts.append(f"- 常用应用: {apps_str}")
-    notif_by_app = raw_stats.get('notification_by_app', [])
-    if notif_by_app:
-        notif_str = ", ".join(f"{a['app']}×{a['count']}" for a in notif_by_app[:5])
-        prompt_parts.append(f"- 通知来源: {notif_str}")
-    browser_domains = raw_stats.get('top_browser_domains', [])
+        parts.append(f"- 常用应用: {apps_str}")
+
+    notification_by_app = mech_stats.get("notification_by_app", [])
+    if notification_by_app:
+        notif_str = ", ".join(f"{a['app']}×{a['count']}" for a in notification_by_app[:5])
+        parts.append(f"- 通知来源: {notif_str}")
+
+    browser_domains = mech_stats.get("top_browser_domains", [])
     if browser_domains:
-        b_str = ", ".join(f"{b['domain']} {b['minutes']}min" for b in browser_domains[:8])
-        prompt_parts.append(f"- 浏览器: {b_str}")
-    prompt_parts.append("")
+        b_str = ", ".join(f"{b['domain']} {b['minutes']}min" for b in browser_domains[:5])
+        parts.append(f"- 浏览器: {b_str}")
+    parts.append("")
 
+    # State Timeline
+    parts.append("## 状态时间线")
+    for seg in state_timeline:
+        label = seg.get("state_label", "未知")
+        time_range = seg.get("time_range", "")
+        confidence = seg.get("confidence", "")
+        conf_str = f" [{confidence}]" if confidence else ""
+        parts.append(f"- {time_range} | {label}{conf_str}")
+        evidence = seg.get("evidence", [])
+        for ev in evidence:
+            parts.append(f"  · {ev}")
+    parts.append("")
 
-    # ── Hourly narratives + attachments ──
-    prompt_parts.append("## 每小时叙述")
-    for blk in blocks:
-        h = blk.get("hour", "?")
-        narrative = blk.get("narrative", "")
-        if narrative:
-            prompt_parts.append(f"  {h:02d}:00 — {narrative}")
-        commits = blk.get("git_commits", [])
-        for c in commits:
-            prompt_parts.append(f"    [git] {c.get('ts', '?')} {c.get('message', '')}")
-        visits = blk.get("browser_visits", [])
-        if visits:
-            domains = list(dict.fromkeys(v['domain'] for v in visits if v.get('domain')))
-            titles = [v['title'] for v in visits if v.get('title') and v['title'] not in ('Zendo', '禅堂')]
-            if titles:
-                prompt_parts.append(f"    [浏览] {', '.join(titles[:5])}")
-            elif domains:
-                prompt_parts.append(f"    [浏览] {', '.join(domains[:5])}")
-        notifs = blk.get("important_notifications", [])
-        for n in notifs:
-            prompt_parts.append(f"    [通知] {n.get('ts', '?')} {n.get('app', '')}: {n.get('title', '')}")
-        prompt_parts.append("")
+    # Key Events
+    if key_events:
+        parts.append("## 关键事件")
+        for ke in key_events:
+            parts.append(f"- {ke.get('ts', '?')}: {ke.get('event', '')}")
+        parts.append("")
 
-    return "\n".join(prompt_parts)
-
-
-async def _generate_daily_from_hourly(
-    store, user_id: str, target_date: str, summary_cache=None
-) -> dict | None:
-    """Generate daily summary from ai.stats.hourly blocks.
-
-    Uses two separate AI calls:
-      1. call_llm() → pure Markdown summary (focused on writing quality)
-      2. call_llm_json() → structured {overview, insights} (focused on analysis)
-
-    Both calls share the same data prompt and run concurrently.
-    """
-    start, end = utc_range_for_local_date(target_date)
-    rows = await store.query_range_all(user_id, start, end)
-
-    # Collect hourly blocks + raw events for this date
-    blocks: list[dict] = []
-    raw_events: list[dict] = []
-    for row in rows:
-        et = row.get("event_type", "")
-        if et == "ai.stats.hourly":
-            raw = row.get("raw_data", "{}")
-            if isinstance(raw, str):
-                try:
-                    raw = json.loads(raw)
-                except Exception:
-                    continue
-            if raw.get("date") == target_date:
-                blocks.append(raw)
-        elif et.startswith("desktop.") or et.startswith("android.") or et.startswith("mobile."):
-            raw_events.append(row)
-
-    blocks.sort(key=lambda b: b.get("hour", 0))
-
-    if not blocks:
-        logger.info(f"Daily: no hourly blocks for {target_date}")
-        return None
-
-    # Build shared data prompt (includes raw event timeline)
-    data_prompt = _build_daily_data_prompt(target_date, blocks, raw_events)
-
-    # Stats for final result
-    last_block = blocks[-1]
-    raw_stats = last_block.get("raw_stats", {})
-    cumulative = last_block.get("cumulative", {})
-    final_stats = {**raw_stats, **cumulative}
-
-    # ── Two concurrent AI calls ──
-    summary_text = None
-    overview_result = None
-
-    async def fetch_summary():
-        nonlocal summary_text
-        try:
-            summary_text = await call_llm(data_prompt, system=DAILY_SUMMARY_PROMPT)
-            # Strip code blocks if the model wraps it
-            if summary_text.startswith("```"):
-                lines = summary_text.split("\n")
-                if lines[-1].strip() == "```":
-                    lines = lines[1:-1]
-                else:
-                    lines = lines[1:]
-                summary_text = "\n".join(lines)
-        except Exception as e:
-            logger.error(f"Daily summary AI call failed for {target_date}: {e}")
-
-    async def fetch_overview():
-        nonlocal overview_result
-        try:
-            overview_result = await call_llm_json(
-                "请提取今天的概述和洞察。\n\n" + data_prompt,
-                system=DAILY_OVERVIEW_PROMPT,
-            )
-        except Exception as e:
-            logger.error(f"Daily overview AI call failed for {target_date}: {e}")
-
-    await asyncio.gather(fetch_summary(), fetch_overview())
-
-    if not summary_text and not overview_result:
-        return None
-
-    # Compute sleep from LLM-detected periods
-    sleep_periods = overview_result.get("sleep_periods", []) if isinstance(overview_result, dict) else []
-    sleep_hours = 0.0
-    nap_hours = 0.0
-    for sp in sleep_periods:
-        try:
-            start_h, start_m = map(int, sp.get("start", "00:00").split(":"))
-            end_h, end_m = map(int, sp.get("end", "00:00").split(":"))
-            duration = (end_h * 60 + end_m) - (start_h * 60 + start_m)
-            if duration < 0:
-                duration += 24 * 60  # cross midnight
-            hours = duration / 60.0
-            if sp.get("type") == "nap":
-                nap_hours += hours
-            else:
-                sleep_hours += hours
-        except (ValueError, AttributeError):
-            continue
-    final_stats["sleep_hours"] = round(sleep_hours, 1)
-    final_stats["nap_hours"] = round(nap_hours, 1)
-
-    # Compute consumption from LLM-extracted items
-    consumption_items = overview_result.get("consumption_items", []) if isinstance(overview_result, dict) else []
-    final_stats["total_spent"] = sum(c.get("amount", 0) for c in consumption_items)
-    final_stats["consumption_items"] = consumption_items
-
-    # Build unified result
-    overview = overview_result.get("overview") if isinstance(overview_result, dict) else None
-    insights = overview_result.get("insights", []) if isinstance(overview_result, dict) else []
-
-    unified = {
-        "date": target_date,
-        "period": "daily",
-        "overview": overview or "",
-        "insights": insights,
-        "summary": summary_text or "",
-        "stats": final_stats,
-        "sleep_periods": sleep_periods,
-        "event_count": sum(b.get("event_count", 0) for b in blocks),
-        "noise_count": sum(b.get("noise_count", 0) for b in blocks),
-    }
-
-    # Store in DB
-    msg = Message(
-        msg_id=str(uuid.uuid4()),
-        msg_type=MsgType.EVENT,
-        sender=Sender.SERVER,
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        payload={
-            "event_id": str(uuid.uuid4()),
-            "event_type": "ai.summary.daily",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "raw": unified,
-        },
-    )
-    await store.insert(user_id, msg)
-    logger.info(
-        f"Daily from hourly: {target_date} ({len(blocks)} blocks, "
-        f"summary {len(summary_text or '')} chars, {len(insights)} insights)"
-    )
-
-    if summary_cache:
-        summary_cache.put("daily", target_date, unified)
-
-    return unified
+    return "\n".join(parts)

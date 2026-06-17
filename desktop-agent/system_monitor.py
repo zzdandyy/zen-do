@@ -108,12 +108,12 @@ class SystemMonitor:
         else:
             return
 
-        # Only emit on significant change (>5% diff) or after 5 minutes
+        # Only emit on significant change (>20% CPU diff) or after 10 minutes
         import time as _time
         now = _time.monotonic()
-        cpu_changed = abs(cpu - self._prev_cpu) > 5
+        cpu_changed = abs(cpu - self._prev_cpu) > 20
         mem_changed = abs(mem - self._prev_mem) > 5
-        time_elapsed = now - self._last_stats_emit > 300  # 5 min
+        time_elapsed = now - self._last_stats_emit > 600  # 10 min
 
         if cpu_changed or mem_changed or time_elapsed:
             self._prev_cpu = cpu

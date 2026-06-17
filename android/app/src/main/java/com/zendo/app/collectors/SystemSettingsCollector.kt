@@ -24,6 +24,8 @@ class SystemSettingsCollector(
     private var lastDndMode: Int = -1
     private var lastBrightness: Int = -1
     private var lastAutoBrightness: Int = -1
+    private var lastEmittedBrightness: Int = -1
+    private var lastBrightnessTime: Long = 0L
 
     override fun start() {
         running = true
@@ -59,14 +61,27 @@ class SystemSettingsCollector(
             if (brightness != lastBrightness || autoMode != lastAutoBrightness) {
                 lastBrightness = brightness
                 lastAutoBrightness = autoMode
-                pipeline.offer(Event.create(
-                    eventType = "android.device.brightness",
-                    rawData = JSONObject().apply {
-                        put("level", brightness)
-                        put("max", 255)
-                        put("auto", autoMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
-                    }.toString()
-                ))
+
+                // Gate: emit only on >20% change (relative to max 255) or 10min cooldown
+                val now = System.currentTimeMillis()
+                val pct = brightness.toFloat() / 255f
+                val lastPct = lastEmittedBrightness.toFloat() / 255f
+                val changedEnough = lastEmittedBrightness < 0 ||
+                    kotlin.math.abs(pct - lastPct) >= 0.20f
+                val cooldownExpired = (now - lastBrightnessTime) >= 600_000L  // 10 min
+
+                if (changedEnough || cooldownExpired) {
+                    lastEmittedBrightness = brightness
+                    lastBrightnessTime = now
+                    pipeline.offer(Event.create(
+                        eventType = "android.device.brightness",
+                        rawData = JSONObject().apply {
+                            put("level", brightness)
+                            put("max", 255)
+                            put("auto", autoMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+                        }.toString()
+                    ))
+                }
             }
         } catch (_: Exception) {}
     }

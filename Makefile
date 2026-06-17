@@ -1,4 +1,4 @@
-.PHONY: install run-server run-agent test test-ai test-server test-agent test-collectors test-e2e clean setup-hooks fmt build release deploy
+.PHONY: install run-server run-agent test test-ai test-server test-agent test-collectors test-e2e clean setup-hooks fmt build release deploy deploy-pm2 start stop restart status logs
 
 PYTHON = python3.11
 VENV = .venv
@@ -91,6 +91,29 @@ release: build deploy
 
 deploy:
 	bash deploy/deploy.sh
+
+# ─── PM2 (production) ──────────────────────────────────────────
+
+deploy-pm2: install
+	@echo "=== Deploy via PM2 ==="
+	pm2 start server/ecosystem.config.json
+	pm2 save
+	@echo "PM2 started. Run 'make status' to check."
+
+start:
+	pm2 start server/ecosystem.config.json
+
+stop:
+	pm2 stop zen-do
+
+restart:
+	pm2 restart zen-do
+
+status:
+	pm2 status
+
+logs:
+	pm2 logs zen-do
 
 fmt:
 	$(VENV_BIN)/ruff check $(SRC_DIR) $(AGENT_DIR) --fix 2>/dev/null || true

@@ -13,7 +13,7 @@ import org.json.JSONObject
 class StepCollector(
     private val context: Context,
     private val pipeline: EventPipeline,
-    private val intervalMs: Long = 300_000L, // 5 minutes
+    private val intervalMs: Long = 120_000L, // 2 minutes
     private val minDelta: Int = 50 // minimum step change to emit
 ) : EventCollector {
     override val name = "Steps"

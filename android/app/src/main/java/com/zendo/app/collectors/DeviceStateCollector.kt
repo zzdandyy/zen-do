@@ -16,6 +16,7 @@ class DeviceStateCollector(
 
     private var lastBatteryLevel: Float = -1f
     private var lastCharging: Boolean = false
+    private var lastEmittedBatteryLevel: Float = -1f
     private var pendingScreenOn: Event? = null
     private var screenOnTime = 0L
 
@@ -61,12 +62,18 @@ class DeviceStateCollector(
                     val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)
                     val charging = plugged != 0
 
-                    // Only emit on actual level or charging state change
-                    if (pct == lastBatteryLevel && charging == lastCharging) {
+                    // Only emit on ≥10% level change or charging state change
+                    val levelChangedEnough = lastEmittedBatteryLevel < 0f ||
+                        kotlin.math.abs(pct - lastEmittedBatteryLevel) >= 0.10f
+                    val chargingChanged = charging != lastCharging
+
+                    lastBatteryLevel = pct
+                    lastCharging = charging
+
+                    if (!levelChangedEnough && !chargingChanged) {
                         null
                     } else {
-                        lastBatteryLevel = pct
-                        lastCharging = charging
+                        lastEmittedBatteryLevel = pct
 
                         val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) / 10f
                         Event.create(

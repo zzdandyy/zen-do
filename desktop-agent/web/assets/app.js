@@ -1,4 +1,5 @@
-// Zendo Web UI — Three-column Dashboard v3
+// Zendo Web UI — Three-column Dashboard v4
+// State Timeline replaces hourly blocks. Sense Maker + Fan-out pipeline.
 (function () {
   'use strict';
 
@@ -26,12 +27,22 @@
     'steps':'footprints','coding_minutes':'code-2','total_spent':'shopping-cart',
     'screen_minutes':'smartphone','notification_count':'bell','sleep_hours':'moon',
   };
+  const STATE_ICONS = {
+    '深度睡眠': 'moon', '浅睡': 'sun-dim', '午休': 'coffee', '小憩': 'coffee',
+    '晨间浏览': 'sunrise', '通勤': 'train', '专注编码': 'code-2', '碎片切换': 'shuffle',
+    '休闲娱乐': 'gamepad-2', '用餐': 'utensils', '晚间休息': 'moon-star',
+    '会议': 'users', '协作': 'users', '运动': 'activity', '步行': 'footprints',
+  };
   function iconEl(name, cls) { return '<i data-lucide="' + name + '" class="' + (cls || '') + '"></i>'; }
+  function stateIcon(label) {
+    for (const [k, v] of Object.entries(STATE_ICONS)) { if (label.includes(k)) return v; }
+    return 'activity';
+  }
 
   const state = {
     serverUrl: localStorage.getItem('zendo_server') || window.ZENDO_API_URL || 'http://localhost:8765',
     currentDate: new Date().toISOString().slice(0,10), loading: false, error: null, connected: false,
-    hourlyBlocks: [], dailyData: null, summaryText: '',
+    dailyData: null, summaryText: '',
     summaryType: 'day', // day | week | month
   };
 
@@ -68,21 +79,19 @@
     else { dot.classList.add('offline'); txt.textContent = '未连接'; }
   }
 
-  // ─── Data Loading ────────────────────────────
-
-  async function loadHourly() {
-    try {
-      const data = await api(`/hourly/default?date=${state.currentDate}`);
-      state.hourlyBlocks = data.blocks || [];
-    } catch (_) { state.hourlyBlocks = []; }
-  }
+  // ─── Data Loading ────────────────────────────────
 
   async function loadDaily() {
     try {
       const data = await api(`/overview/default?date=${state.currentDate}`);
-      // /overview returns {text, cards, stats} — adapt to what renderOverview expects
       if (data) {
-        state.dailyData = { overview: data.text, stats: data.stats || {}, insights: data.insights };
+        state.dailyData = {
+          overview: data.text,
+          stats: data.stats || {},
+          insights: data.insights || [],
+          stateTimeline: data.state_timeline || [],
+          keyEvents: data.key_events || [],
+        };
       }
     } catch (_) { state.dailyData = null; }
   }
@@ -114,7 +123,7 @@
 
   async function refresh() {
     state.loading = true; state.error = null; updateDateLabel();
-    try { await Promise.all([loadHourly(), loadDaily(), loadSummary()]); }
+    try { await Promise.all([loadDaily(), loadSummary()]); }
     catch (e) { state.error = e.message; }
     state.loading = false;
     render();
@@ -141,63 +150,15 @@
   }
   window._gen = genSummary;
 
-  // ─── Hour detail loading ─────────────────────
-
-  async function loadHourDetail(hour, cardEl) {
-    const block = cardEl.parentElement;
-    const existing = block.querySelector('.raw-events');
-    if (existing) { existing.remove(); cardEl.classList.remove('expanded'); return; }
-
-    const blk = state.hourlyBlocks.find(b => b.hour === parseInt(hour));
-    if (!blk) return;
-
-    let html = '<div class="raw-events" style="max-height:400px;overflow-y:auto;padding:8px">';
-
-    const commits = blk.git_commits || [];
-    if (commits.length) {
-      html += '<div class="re-section">Git 提交 (' + commits.length + ')</div>';
-      commits.forEach(c => {
-        html += '<div class="raw-event">' + iconEl('git-commit', 're-icon') +
-          '<span class="re-title">' + esc(c.message || '') + '</span>' +
-          '<span class="re-time">' + esc(c.ts || '') + (c.diff ? ' (' + c.diff + ')' : '') + '</span></div>';
-      });
-    }
-
-    const notifs = blk.important_notifications || [];
-    if (notifs.length) {
-      html += '<div class="re-section">重要通知 (' + notifs.length + ')</div>';
-      notifs.forEach(n => {
-        html += '<div class="raw-event">' + iconEl('message-circle', 're-icon') +
-          '<span class="re-title">' + esc(n.app || '') + ': ' + esc(n.title || '') + '</span>' +
-          '<span class="re-time">' + esc(n.ts || '') + '</span></div>';
-      });
-    }
-
-    const consumed = blk.consumption_items || [];
-    if (consumed.length) {
-      html += '<div class="re-section">消费</div>';
-      consumed.forEach(co => {
-        html += '<div class="raw-event">' + iconEl('shopping-cart', 're-icon') +
-          '<span class="re-title">' + esc(co.item || '') + ' ¥' + (co.amount || 0) + '</span>' +
-          '<span class="re-time">' + esc(co.ts || '') + '</span></div>';
-      });
-    }
-
-    html += '</div>';
-    block.insertAdjacentHTML('beforeend', html);
-    cardEl.classList.add('expanded');
-    if (window.lucide) lucide.createIcons();
-  }
-  window._loadHour = loadHourDetail;
-
-  // ─── Card click ──────────────────────────────
+  // ─── Card click ──────────────────────────────────
 
   window._cardClick = function(card) {
     const key = card.dataset.key;
     const detail = D('cardDetail');
     if (detail.dataset.activeKey === key) { detail.style.display = 'none'; detail.dataset.activeKey = ''; return; }
     const stats = state.dailyData?.stats || {};
-    const blocks = state.hourlyBlocks || [];
+    const timeline = state.dailyData?.stateTimeline || [];
+    const keyEvents = state.dailyData?.keyEvents || [];
     const cardDefs = {
       steps: {label:'步数', unit:'步', value: stats.steps || 0},
       coding_minutes: {label:'编码', unit:'', value: fmtMin(stats.coding_minutes)},
@@ -214,20 +175,15 @@
 
     // ── Sleep detail ──
     if (key === 'sleep_hours') {
-      const segments = stats.idle_segments || [];
-      const napHours = stats.nap_hours || 0;
+      const sleepSegs = timeline.filter(s => s.state_label && (s.state_label.includes('睡眠') || s.state_label.includes('午休') || s.state_label.includes('小憩')));
       body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
-      if (napHours > 0) {
-        body += '<div class="detail-sub">午睡 ' + napHours.toFixed(1) + ' 小时</div>';
-      }
-      if (segments.length) {
+      if (sleepSegs.length) {
         body += '<div class="detail-list">';
-        segments.forEach(s => {
-          const icon = s.type === 'sleep' ? 'moon' : 'sun';
-          const conf = s.confidence === 'high' ? '◆' : s.confidence === 'medium' ? '◇' : '○';
+        sleepSegs.forEach(s => {
+          const icon = s.state_label.includes('睡眠') ? 'moon' : 'sun';
           body += '<div class="detail-item">' + iconEl(icon, 're-icon') +
-            '<span class="re-title">' + conf + ' ' + esc(s.start) + ' — ' + esc(s.end) + '</span>' +
-            '<span class="re-time">' + fmtMin(s.duration_minutes) + '</span></div>';
+            '<span class="re-title">' + esc(s.state_label) + '</span>' +
+            '<span class="re-time">' + esc(s.time_range) + '</span></div>';
         });
         body += '</div>';
       } else {
@@ -238,75 +194,59 @@
     // ── Steps detail ──
     else if (key === 'steps') {
       body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
-      if (blocks.length) {
-        let html = '<div class="detail-list">';
-        let hasSteps = false;
-        blocks.forEach(b => {
-          const sd = (b.hourly && b.hourly.steps_delta) || 0;
-          if (sd > 0) { hasSteps = true; }
-          const bar = sd > 0 ? '<span style="color:var(--amber);font-weight:700">' + sd + '</span>' : '—';
-          html += '<div class="detail-item">' +
-            '<span class="hour-label">' + String(b.hour).padStart(2,'0') + ':00</span>' +
-            '<span class="re-title">' + bar + ' 步</span>' +
-            (b.narrative ? '<span class="re-time" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(b.narrative) + '</span>' : '') +
-            '</div>';
+      const moveSegs = timeline.filter(s => s.state_label && (s.state_label.includes('步') || s.state_label.includes('通勤') || s.state_label.includes('运动')));
+      if (moveSegs.length) {
+        body += '<div class="detail-list">';
+        moveSegs.forEach(s => {
+          body += '<div class="detail-item">' + iconEl('footprints', 're-icon') +
+            '<span class="re-title">' + esc(s.state_label) + '</span>' +
+            '<span class="re-time">' + esc(s.time_range) + '</span></div>';
         });
-        html += '</div>';
-        if (!hasSteps) html += '<div class="empty-hint" style="padding:12px;font-size:13px">今天还没有步数</div>';
-        body += html;
+        body += '</div>';
       } else {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无步数相关状态</div>';
       }
     }
 
     // ── Coding detail ──
     else if (key === 'coding_minutes') {
       body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + (stats.coding_minutes >= 60 ? 'h' : '') + '</span></div>';
-      if (blocks.length) {
-        let html = '<div class="detail-list">';
-        let allCommits = [];
-        blocks.forEach(b => {
-          const cm = (b.hourly && b.hourly.coding_minutes) || 0;
-          const bar = cm > 0 ? '<span style="color:var(--purple);font-weight:700">' + fmtMin(cm) + '</span>' : '—';
-          html += '<div class="detail-item">' +
-            '<span class="hour-label">' + String(b.hour).padStart(2,'0') + ':00</span>' +
-            '<span class="re-title">' + bar + '</span>' +
-            (b.narrative ? '<span class="re-time" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(b.narrative) + '</span>' : '') +
-            '</div>';
-          if (b.git_commits && b.git_commits.length) {
-            allCommits = allCommits.concat(b.git_commits);
-          }
+      const codeSegs = timeline.filter(s => s.state_label && (s.state_label.includes('编码') || s.state_label.includes('代码')));
+      if (codeSegs.length) {
+        body += '<div class="detail-list">';
+        codeSegs.forEach(s => {
+          body += '<div class="detail-item">' + iconEl('code-2', 're-icon') +
+            '<span class="re-title">' + esc(s.state_label) + '</span>' +
+            '<span class="re-time">' + esc(s.time_range) + '</span></div>';
         });
-        html += '</div>';
-        if (allCommits.length) {
-          html += '<div class="re-section">Git 提交 (' + allCommits.length + ')</div>';
-          allCommits.forEach(c => {
-            html += '<div class="detail-item">' + iconEl('git-commit', 're-icon') +
-              '<span class="re-title">' + esc(c.message || '') + '</span>' +
-              '<span class="re-time">' + esc(c.ts || '') + '</span></div>';
-          });
-        }
-        body += html;
-      } else {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
+        body += '</div>';
+      }
+      // Git events from key_events
+      const gitEvents = keyEvents.filter(ke => ke.event && (ke.event.includes('commit') || ke.event.includes('Git') || ke.event.includes('git') || ke.event.includes('提交')));
+      if (gitEvents.length) {
+        body += '<div class="re-section">Git 活动</div>';
+        gitEvents.forEach(ke => {
+          body += '<div class="detail-item">' + iconEl('git-commit', 're-icon') +
+            '<span class="re-title">' + esc(ke.event) + '</span>' +
+            '<span class="re-time">' + esc(ke.ts) + '</span></div>';
+        });
+      }
+      if (!codeSegs.length && !gitEvents.length) {
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无编码数据</div>';
       }
     }
 
     // ── Screen detail ──
     else if (key === 'screen_minutes') {
       body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + (stats.screen_minutes >= 60 ? 'h' : '') + '</span></div>';
-      if (blocks.length) {
-        let html = '<div class="detail-list">';
-        blocks.forEach(b => {
-          const sm = (b.hourly && b.hourly.screen_minutes) || 0;
-          const bar = sm > 0 ? '<span style="color:var(--text-primary);font-weight:600">' + fmtMin(sm) + '</span>' : '—';
-          html += '<div class="detail-item">' +
-            '<span class="hour-label">' + String(b.hour).padStart(2,'0') + ':00</span>' +
-            '<span class="re-title">' + bar + '</span>' +
-            '</div>';
+      if (timeline.length) {
+        body += '<div class="detail-list">';
+        timeline.forEach(s => {
+          body += '<div class="detail-item">' +
+            '<span class="re-title">' + esc(s.state_label) + '</span>' +
+            '<span class="re-time">' + esc(s.time_range) + '</span></div>';
         });
-        html += '</div>';
-        body += html;
+        body += '</div>';
       } else {
         body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
       }
@@ -315,50 +255,27 @@
     // ── Notification detail ──
     else if (key === 'notification_count') {
       body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
-      if (blocks.length) {
-        let html = '<div class="detail-list">';
-        let allNotifs = [];
-        blocks.forEach(b => {
-          const nc = (b.hourly && b.hourly.notification_count) || 0;
-          const bar = nc > 0 ? '<span style="color:var(--text-primary);font-weight:600">' + nc + '</span>' : '—';
-          html += '<div class="detail-item">' +
-            '<span class="hour-label">' + String(b.hour).padStart(2,'0') + ':00</span>' +
-            '<span class="re-title">' + bar + ' 条</span>' +
-            '</div>';
-          if (b.important_notifications && b.important_notifications.length) {
-            allNotifs = allNotifs.concat(b.important_notifications);
-          }
+      const notifByApp = stats.notification_by_app || [];
+      if (notifByApp.length) {
+        body += '<div class="detail-list">';
+        notifByApp.forEach(a => {
+          body += '<div class="detail-item">' + iconEl('message-circle', 're-icon') +
+            '<span class="re-title">' + esc(a.app || '?') + '</span>' +
+            '<span class="re-time">×' + a.count + '</span></div>';
         });
-        html += '</div>';
-        if (allNotifs.length) {
-          html += '<div class="re-section">重要通知 (' + allNotifs.length + ')</div>';
-          allNotifs.forEach(n => {
-            html += '<div class="detail-item">' + iconEl('message-circle', 're-icon') +
-              '<span class="re-title">' + esc(n.app || '') + ': ' + esc(n.title || '') + '</span>' +
-              '<span class="re-time">' + esc(n.ts || '') + '</span></div>';
-          });
-        }
-        body += html;
+        body += '</div>';
       } else {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
+        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无通知数据</div>';
       }
     }
 
     // ── Spending detail ──
     else if (key === 'total_spent') {
       body = '<div class="card-detail-value">¥' + c.value + '<span class="stat-unit">' + c.unit + '</span></div>';
-      let allItems = stats.consumption_items || [];
-      if (!allItems.length) {
-        // fallback: aggregate from hourly blocks
-        blocks.forEach(b => {
-          if (b.consumption_items && b.consumption_items.length) {
-            allItems = allItems.concat(b.consumption_items);
-          }
-        });
-      }
-      if (allItems.length) {
+      const items = stats.consumption_items || [];
+      if (items.length) {
         body += '<div class="detail-list">';
-        allItems.forEach(co => {
+        items.forEach(co => {
           body += '<div class="detail-item">' + iconEl('shopping-cart', 're-icon') +
             '<span class="re-title">' + esc(co.item || '消费') + '</span>' +
             '<span class="re-time">¥' + (co.amount || 0) + ' ' + esc(co.ts || '') + '</span></div>';
@@ -374,7 +291,7 @@
     if (window.lucide) lucide.createIcons();
   };
 
-  // ─── Render ──────────────────────────────────
+  // ─── Render ──────────────────────────────────────
 
   function render() {
     renderSummary();
@@ -393,7 +310,6 @@
       actions.style.display = 'none';
     } else {
       el.innerHTML = '<div class="empty-hint">' + iconEl('sparkles', 'empty-icon') + '<br>' + (emptyLabels[state.summaryType] || '暂无') + '</div>';
-      // Only show manual trigger for daily
       actions.style.display = state.summaryType === 'day' ? 'block' : 'none';
     }
   }
@@ -402,23 +318,40 @@
     const el = D('timelineContent'), countEl = D('eventCount');
     if (state.loading) { el.innerHTML = Array(5).fill('<div class="skeleton"></div>').join(''); countEl.textContent = ''; return; }
 
-    const blocks = state.hourlyBlocks;
-    countEl.textContent = blocks.length + ' 小时';
+    const timeline = state.dailyData?.stateTimeline || [];
+    countEl.textContent = timeline.length + ' 个状态段';
 
-    if (!blocks.length) {
+    if (!timeline.length) {
       el.innerHTML = '<div class="empty-hint">' + iconEl('moon', 'empty-icon') + '还没有记录</div>';
       return;
     }
 
     let html = '';
-    for (const blk of blocks) {
-      const h = blk.hour;
-      html += '<div class="activity-hour">' + h + ':00</div>';
-      html += '<div class="activity-block" data-hour="' + h + '">' +
-        '<div class="activity-summary-card" onclick="window._loadHour(\'' + h + '\',this)">' +
-        '<div class="summary-text">' + esc(blk.narrative || '暂无叙述') + '</div>' +
-        '<div class="expand-hint"><span class="arrow">▸</span> 查看详情</div>' +
-        '</div></div>';
+    for (const seg of timeline) {
+      const label = seg.state_label || '未知';
+      const timeRange = seg.time_range || '';
+      const icon = stateIcon(label);
+      const evidence = seg.evidence || [];
+      const confidence = seg.confidence || '';
+
+      html += '<div class="state-segment">';
+      html += '<div class="state-segment-header">';
+      html += iconEl(icon, 'state-segment-icon');
+      html += '<span class="state-label-text">' + esc(label) + '</span>';
+      if (confidence) {
+        html += '<span class="state-confidence ' + confidence + '">' +
+          (confidence === 'high' ? '高' : confidence === 'medium' ? '中' : '低') + '</span>';
+      }
+      html += '</div>';
+      html += '<div class="state-time-range">' + esc(timeRange) + '</div>';
+      if (evidence.length) {
+        html += '<div class="state-evidence">';
+        evidence.forEach(e => {
+          html += '<span class="evidence-tag">' + esc(e) + '</span>';
+        });
+        html += '</div>';
+      }
+      html += '</div>';
     }
     el.innerHTML = html;
   }
@@ -468,7 +401,7 @@
     } else { D('insightsList').innerHTML = '<div class="empty-hint" style="padding:10px;font-size:13px">暂无洞察</div>'; }
   }
 
-  // ─── Helpers ─────────────────────────────────
+  // ─── Helpers ─────────────────────────────────────
 
   function fmtTitle(e, raw) {
     const t = e.event_type;

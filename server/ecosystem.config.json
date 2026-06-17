@@ -1,0 +1,25 @@
+{
+  "apps": [
+    {
+      "name": "zen-do",
+      "script": "main.py",
+      "cwd": "/root/code/zen-do/server",
+      "interpreter": "/root/code/zen-do/.venv/bin/python",
+      "instances": 1,
+      "exec_mode": "fork",
+      "env": {
+        "ZENDO_PORT": "8765",
+        "ZENDO_HOST": "0.0.0.0",
+        "ZENDO_DB_PATH": "/var/lib/zen-do/zendo.db"
+      },
+      "autorestart": true,
+      "watch": false,
+      "max_memory_restart": "500M",
+      "log_date_format": "YYYY-MM-DD HH:mm:ss Z",
+      "out_file": "/var/log/zen-do/out.log",
+      "error_file": "/var/log/zen-do/err.log",
+      "merge_logs": true,
+      "time": true
+    }
+  ]
+}

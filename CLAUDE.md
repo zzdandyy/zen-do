@@ -21,7 +21,7 @@ Three endpoints: **Android App** (event collection + timeline) ↔ **Cloud Serve
 - **Events are the only data unit** — everything is an event row, `raw_data` is JSON
 - **Single user first** — no multi-tenancy until it's needed
 - **Server is a dumb pipe + smart brain** — relay is simple, AI is where intelligence lives
-- **DeepSeek thinking must be disabled** — API calls include `"thinking": {"type": "disabled"}` or DeepSeek returns thinking blocks instead of text
+- **DeepSeek thinking must be enabled** — API calls include `"thinking": {"type": "enabled", "budget_tokens": 2048}` for reasoning quality
 - **Android collectors silently fail without permissions** — each collector catches SecurityException on start() if its runtime permission is missing. MainActivity requests all standard runtime permissions on launch; Usage Stats and Notification Listener must be enabled in system Settings
 
 ## Commands
@@ -35,22 +35,27 @@ make test-ai       # AI pipeline only (mock if no API key)
 make setup-hooks   # Install git + shell hooks
 make build         # Build all distributables → dist/  (= ./build.sh)
 make build-agent   # Package desktop agent as macOS .app
-make release       # Build + deploy server in one step
-bash deploy/deploy.sh  # Deploy server to production (Docker + nginx)
+make deploy-pm2    # Deploy server via PM2 to production
+make start         # PM2 start
+make stop          # PM2 stop
+make restart       # PM2 restart
+make status        # PM2 status
+make logs          # PM2 logs
+bash deploy/deploy.sh       # Deploy (PM2 default, --docker for legacy)
+bash deploy/migrate-db-from-docker.sh  # Migrate DB from Docker to host
 cd android && ./gradlew assembleDebug  # Build Android APK alone
 ```
 
 ## Key Files
 
 ### Server
-- `server/main.py` — FastAPI entry point, WS handler, REST API, lifespan (scheduler setup)
+- `server/main.py` — FastAPI entry point, WS handler, REST API, lifespan (5 snapshot schedule)
 - `server/hub.py` — WebSocket device pair connection hub
 - `server/store.py` — SQLite event store (WAL mode, aiosqlite)
-- `server/scheduler.py` — Cron scheduler (every_interval + every_day)
-- `server/stats.py` — Event aggregation: steps, coding, spending, screen, top apps. Sleep detection moved to daily AI overview
-- `server/preprocessor.py` — Noise filter (5-min bucket dedup for 10 event types), stats computation
-- `server/pipeline.py` — Daily/weekly/monthly AI summary generation
-- `server/ai/hourly.py` — Hourly AI stats: event→text formatting (`_format_event()` handles 40+ event types), LLM call, JSON output
+- `server/scheduler.py` — Cron scheduler (every_day with day-of-week/month filters)
+- `server/stats.py` — Event aggregation: steps, coding, spending, screen, top apps, idle detection
+- `server/pipeline.py` — v4 snapshot pipeline: Sense Maker → Fan-out (Overview/Insights/Markdown) + weekly/monthly
+- `server/ai/sense_maker.py` — Sense Maker LLM: event formatting, prompt builder, State Timeline + Key Events, SnapshotCache
 - `server/ai/client.py` — DeepSeek LLM client (Anthropic-compatible API, single model)
 - `server/ai/voice_parser.py` — Transcript → todos/consumptions/commands/notes
 - `server/summary_store.py` — LRU cache for AI summaries with DB fallback
@@ -67,9 +72,10 @@ cd android && ./gradlew assembleDebug  # Build Android APK alone
 - `desktop-agent/installer.py` — Git hooks (post-commit/post-checkout/post-merge) + shell command hook
 - `desktop-agent/tray.py` — System tray icon with "Z" logo, connected/disconnected status, Open/Edit/Quit menu
 - `desktop-agent/config.py` — Pydantic config model with defaults
-- `desktop-agent/web/` — Web UI SPA: three-column dashboard (daily summary 40% / activity timeline 35% / overview+insights 25%)
+- `desktop-agent/web/` — Web UI SPA: three-column dashboard (daily summary 40% / state timeline 35% / overview+insights 25%)
   - Lucide SVG icons via CDN (no build step), glassmorphism topbar, dark mode via `prefers-color-scheme`
-  - Snapshot/All toggle, cursor-paginated timeline, AI overview with clickable stat cards
+  - State Timeline replaces hourly blocks: segments show time_range, state_label, evidence tags
+  - AI overview with clickable stat cards (steps, coding, spending, screen, notifications, sleep)
   - Manual summary trigger button
 
 ### Browser Extension
@@ -94,21 +100,23 @@ Device WS → hub.connect() → receive loop:
   COMMAND_RESULT → store.insert() → relay to mobile
   HEARTBEAT    → ACK
 
-Three-layer AI pipeline:
-  every hour :01 → _hourly_job() → generate_hourly_stats()
-    Raw events → noise filter → 1 AI call → ai.stats.hourly
-    LLM outputs: narrative, patterns, consumption_items (extracted from notifications)
-    Python computes: hourly/cumulative stats, git commits, browser visits, notification grading
-    Includes previous 1-2 hourly blocks as context (sliding window)
-
-  daily 12:05 & 00:01 → _daily_job()
-    Reads all ai.stats.hourly blocks + raw event timeline
-    Two concurrent AI calls:
-      1. call_llm() → pure Markdown narrative (DAILY_SUMMARY_PROMPT)
-      2. call_llm_json() → structured {overview, insights, sleep_periods} (DAILY_OVERVIEW_PROMPT)
-    Noon generates preliminary; midnight overwrites with complete day
-    Sleep detection: daily overview LLM identifies sleep/nap from event timeline
-    Output: {overview, insights, summary, stats, sleep_periods}
+v4 Snapshot Pipeline (Sense Maker + Fan-out):
+  5 snapshot nodes: 09:00 / 12:00 / 16:00 / 21:00 (incremental, in-memory)
+                    00:01 (daily_final, persisted as ai.summary.daily)
+  
+  Each snapshot:
+    Raw events → Python compute_stats() (mechanical counting only)
+              → Sense Maker LLM (one call)
+                  Input: full event timeline + mechanical stats + [previous State Timeline]
+                  Output: state_timeline [{time_range, state_label, evidence, confidence}]
+                          key_events [{ts, event}]
+              → Fan-out 3 parallel LLM calls:
+                  1. Overview → 2-3 sentence Chinese overview
+                  2. Insights → structured [{type, level, title, detail}]
+                  3. Markdown → full daily report (指标总览 / 阶段状态重构 / 特别亮点)
+  
+  Incremental: each snapshot only processes its new time range,
+               appending new segments to the accumulated State Timeline.
 
   weekly 0:05 (Monday-gated) → _weekly_job()
     Reads daily summaries → AI call → ai.summary.weekly
@@ -123,9 +131,9 @@ Three-layer AI pipeline:
 |--------|------|-------|
 | GET | `/events/{user_id}?limit=50&cursor=` | Cursor pagination, returns `next_cursor` |
 | GET | `/events/{user_id}/hour?date=&hour=` | Raw events for a specific Beijing hour |
-| GET | `/hourly/{user_id}?date=` | All ai.stats.hourly blocks for a date (narrative + stats + events) |
-| GET | `/stats/{user_id}?period=today` | Aggregated stats (reads hourly cache for today, compute for past) |
-| GET | `/overview/{user_id}?date=` | [Compat] Delegates to daily summary cache, returns text + cards |
+| GET | `/hourly/{user_id}?date=` | [DEPRECATED] Returns empty blocks array. Use /overview for state_timeline |
+| GET | `/stats/{user_id}?period=today` | Aggregated stats (raw events compute for today, cache for past) |
+| GET | `/overview/{user_id}?date=` | Overview text + stat cards + state_timeline + key_events + insights |
 | GET | `/summary/{user_id}/{period}?date=` | Cached summary (daily/weekly/monthly). Never calls AI on demand |
 | POST | `/summary/{user_id}/{period}/{date}` | Manually trigger summary generation for any period |
 | POST | `/summary/{user_id}/{date}` | [Backward compat] Trigger daily summary |
@@ -247,53 +255,66 @@ Three-layer AI pipeline:
 
 ```bash
 # 1. Copy production DB locally (if you need real data)
-cp /var/lib/docker/volumes/zen-do-data/_data/zendo.db data/
+cp /var/lib/zen-do/zendo.db data/
 rm -f data/zendo.db-wal data/zendo.db-shm
 sqlite3 data/zendo.db "PRAGMA wal_checkpoint(TRUNCATE);"
 
 # 2. Run server locally
 make run-server  # → :8765, uses data/zendo.db
 
-# 3. Regenerate hourly blocks for debugging
-PYTHONPATH=. python3 scripts/gen_hourly.py <date> <start_hour> <end_hour>
+# 3. Delete old AI data if needed
+sqlite3 data/zendo.db "DELETE FROM events WHERE user_id='default' AND event_type='ai.stats.hourly';"
+sqlite3 data/zendo.db "DELETE FROM events WHERE user_id='default' AND event_type='ai.summary.daily' AND json_extract(raw_data, '$.date')='YYYY-MM-DD';"
 
-# 4. Delete an hourly block (if regenerating with fixed code)
-#    Stop server first (it holds WAL lock), then:
-sqlite3 data/zendo.db "DELETE FROM events WHERE user_id='default' AND event_type='ai.stats.hourly' AND json_extract(raw_data, '$.date')='YYYY-MM-DD' AND json_extract(raw_data, '$.hour')=N;"
+# 4. Trigger daily summary manually
+curl -X POST http://localhost:8765/summary/default/daily/$(date +%Y-%m-%d)
 
-# 5. Deploy
-make deploy
+# 5. Deploy via PM2
+make deploy-pm2
 ```
 
 **Key paths:**
 - Local DB: `data/zendo.db` (configured in `server/config.yaml`)
-- Production DB (Docker volume): `/var/lib/docker/volumes/zen-do-data/_data/zendo.db`
-- Hourly regeneration script: `scripts/gen_hourly.py` (takes date, start_hour, end_hour)
-
-**Hourly job dedup:** `_hourly_job` skips if `ai.stats.hourly` already exists for that hour. To regenerate, delete the old block first.
+- Production DB (PM2): `/var/lib/zen-do/zendo.db`
+- PM2 config: `server/ecosystem.config.json`
 
 **Scheduler timezone:** All `every_day(hour=...)` calls use Beijing time (UTC+8). Before 2026-06-16 the scheduler used UTC `datetime.now()`, causing daily/weekly/monthly to fire 8 hours late.
 
-**Sleep detection:**
-- Sleep/nap detection is done by the daily overview LLM, not `compute_stats()`
-- LLM identifies sleep from the raw event timeline: screen on/off, lock/unlock, steps, ambient light, desktop activity
-- Overview endpoint reads sleep from daily summary cache; if no cache, shows 0
-- Hourly compute_stats still computes sleep as context data, but it's not authoritative for the UI
+**Sleep detection (v4):**
+- Sense Maker LLM identifies sleep/nap from the raw event timeline: screen on/off, lock/unlock, steps, ambient light, desktop activity
+- State Timeline segments with "睡眠"/"午休"/"小憩" labels contribute to sleep_hours/nap_hours
+- 30min minimum for nap, 4h minimum for sleep
 
 ## Deployment
 
-Production server runs in Docker on yuyuyu.uno behind nginx reverse proxy (SSL via Let's Encrypt).
+### PM2 (primary)
 
-**For DB operations:** copy the volume's DB locally, work there, then copy back after `docker stop`.
+Production server runs via PM2 on yuyuyu.uno behind nginx reverse proxy (SSL via Let's Encrypt).
+
 ```bash
-cp /var/lib/docker/volumes/zen-do-data/_data/zendo.db data/prod.db
-# ... work locally ...
-docker stop zen-do-server
-cp data/prod.db /var/lib/docker/volumes/zen-do-data/_data/zendo.db
-rm -f /var/lib/docker/volumes/zen-do-data/_data/zendo.db-wal
-docker start zen-do-server
+make deploy-pm2     # Full PM2 deploy (install deps + start + save)
+make start          # Start the server
+make stop           # Stop the server
+make restart        # Restart the server
+make status         # Check PM2 status
+make logs           # Tail PM2 logs
 ```
-Never `docker exec` / `docker cp` while the container is running — WAL locks cause silent failures.
+
+PM2 config: `server/ecosystem.config.json`
+- DB path: `/var/lib/zen-do/zendo.db`
+- Logs: `/var/log/zen-do/out.log`, `/var/log/zen-do/err.log`
+
+### Docker (legacy)
+
+```bash
+bash deploy/deploy.sh --docker  # Docker mode
+```
+
+### DB Migration (Docker → PM2)
+
+```bash
+bash deploy/migrate-db-from-docker.sh   # Copy DB from Docker volume to /var/lib/zen-do/
+```
 
 **Production URLs:**
 - REST API: `https://yuyuyu.uno/zen-do/api/{path}`
@@ -334,13 +355,14 @@ Read daily summary text. Single AI call each, JSON output `{overview, insights, 
 
 ## Key Design Decisions
 
-- Three-layer AI pipeline: hourly (raw events → structured JSON + consumption) → daily (hourly blocks + raw event timeline → Markdown + JSON + sleep) → weekly/monthly (daily text → trend report)
+- v4 Snapshot Pipeline: Sense Maker LLM (state inference + event correlation) → 3-way Fan-out (Overview / Insights / Markdown). No more hourly LLM calls.
+- 5 snapshot nodes: 09:00, 12:00, 16:00, 21:00 (incremental, in-memory), 00:01 (daily_final, persisted as ai.summary.daily)
+- Incremental: each snapshot only processes its time range, appends to accumulating State Timeline
+- Source-level frequency control: desktop.system.stats (~10min), steps (~2min), battery (10% threshold), brightness (20% threshold)
 - All times Beijing time (UTC+8)
-- Sleep detection: daily overview LLM identifies sleep/nap from raw event timeline (screen, lock, steps, light, desktop activity). 30min minimum for nap, 4h minimum for sleep.
-- Consumption extraction: hourly LLM extracts from notification text. No more regex pre-extraction or flash LLM call.
-- Daily summary: two concurrent AI calls — pure Markdown narrative + structured overview JSON. Generated twice: 12:05 noon (preliminary) and 00:01 midnight (final, overwrites noon).
-- Hourly job generates for the PREVIOUS hour (`target_hour = (now.hour - 1) % 24`) with 5s buffer
-- Scheduler uses Beijing time; daily runs at 00:01 & 12:05 BJ, weekly at 00:05 BJ (Monday-gated), monthly at 00:10 BJ (1st-gated)
+- Sleep detection: Sense Maker LLM identifies sleep/nap from event timeline (30min minimum for nap, 4h minimum for sleep)
+- Weekly/monthly: read daily summaries (state_timeline + overview), single AI call each
+- No server-side compression/filtering — LLM reads raw event timeline directly
 
 ## Config
 

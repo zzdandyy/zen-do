@@ -10,14 +10,13 @@ from fastapi import FastAPI, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from ai.asr import transcribe_audio
-from ai.hourly import HourlyResult, generate_hourly_stats, hourly_result_to_dict
+from ai.sense_maker import SnapshotCache
 from ai.utils import LOCAL_TZ, local_now, today_str, utc_range_for_local_date, utc_range_for_local_hour
 from ai.voice_parser import parse_voice
 from config import Config
 from hub import WsHub
 from models import Message, MsgType, Sender
-from pipeline import generate_summary
-from preprocessor import EventPreprocessor
+from pipeline import generate_summary, run_snapshot
 from scheduler import Scheduler
 from stats import compute_stats
 from store import EventStore
@@ -33,160 +32,43 @@ hub = WsHub()
 store = EventStore(config.db_path)
 scheduler = Scheduler()
 summary_cache = SummaryCache(store)
-preprocessor = EventPreprocessor()
+snapshot_cache = SnapshotCache()
 
 AUDIO_DIR = Path(config.db_path).parent / "audio"
 
 
-# ── Scheduled Jobs ──────────────────────────────────────────
+# ── Scheduled Jobs ──────────────────────────────────────────────
 
-async def _hourly_job():
-    """Generate ai.stats.hourly for the previous full hour.
-
-    Runs at XX:01 (1 min buffer for late events). At 00:01, chains into
-    daily report generation after completing the 23:00 block.
-    """
-    zone = timezone(timedelta(hours=8))
-    now = datetime.now(zone) + timedelta(seconds=5)  # 5s buffer to clear hour boundary
-    # Target: the hour that just ended
-    target_hour = (now.hour - 1) % 24
-    target_date = (now - timedelta(hours=1)).strftime("%Y-%m-%d")
-
-    # Time window for this hour — use target_date to avoid midnight-crossing bug
-    # (now.replace(hour=23) at 00:01 would give today 23:00, not yesterday)
-    start_utc, end_utc = utc_range_for_local_hour(target_date, target_hour)
-
-    # Check if already generated (e.g. manual backfill ran)
-    existing = await store.query_range_all(config.user_id, start_utc, end_utc)
-    if any(e.get("event_type") == "ai.stats.hourly" for e in existing):
-        logger.info(f"Hourly job: {target_date} H{target_hour:02d} already exists, skipping")
-        return
-
-    # Fetch raw events
-    raw_events = existing
-    total = len(raw_events)
-
-    # Compute sleep stats for empty-block narrative and raw_stats
-    from datetime import datetime as dt
-    ws = dt.fromisoformat(start_utc.replace("Z", "+00:00"))
-    sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
-    sleep_end = (ws + timedelta(hours=3)).isoformat().replace("+00:00", "Z")  # +3h to catch unlock after window
-    sleep_events = await store.query_range(config.user_id, start=sleep_start, end=sleep_end, limit=5000)
-    _sleep = compute_stats(sleep_events) if sleep_events else {}
-    empty_sleep_h = _sleep.get("sleep_hours", 0.0)
-    empty_nap_h = _sleep.get("nap_hours", 0.0)
-
-    if total == 0:
-        logger.info(f"Hourly job: 0 events for {target_date} H{target_hour}, writing empty block")
-        # Fetch previous cumulative for continuity
-        prev_blocks = await _get_previous_hourly_blocks(target_date, target_hour, count=1)
-        prev_cumulative = prev_blocks[-1].get("cumulative", {}) if prev_blocks else {}
-        empty_narrative = "睡眠中" if (empty_sleep_h > 0 or empty_nap_h > 0) else ""
-        empty = HourlyResult(
-            date=target_date, hour=target_hour,
-            window_start=start_utc, window_end=end_utc,
-            event_count=0, noise_count=0,
-            hourly={"steps_delta": 0, "coding_minutes": 0, "git_commits": 0,
-                    "notification_count": 0, "spent": 0.0, "screen_minutes": 0,
-                    "rest_minutes": empty_sleep_h * 60 + empty_nap_h * 60},
-            cumulative=prev_cumulative,
-            narrative=empty_narrative, top_apps=[], git_commits=[],
-            important_notifications=[], browser_visits=[],
-            consumption_items=[], patterns=[],
-            raw_stats={"sleep_hours": empty_sleep_h, "nap_hours": empty_nap_h,
-                       "idle_segments": _sleep.get("idle_segments", [])},
-        )
-        empty_data = hourly_result_to_dict(empty)
-        msg = Message(
-            msg_id=str(uuid.uuid4()),
-            msg_type=MsgType.EVENT,
-            sender=Sender.SERVER,
-            timestamp=datetime.now(timezone.utc).isoformat(),
-            payload={
-                "event_id": str(uuid.uuid4()),
-                "event_type": "ai.stats.hourly",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "raw": empty_data,
-            },
-        )
-        await store.insert(config.user_id, msg)
-        logger.info(f"Hourly job: empty block written for {target_date} H{target_hour:02d}")
-        return
-
-    # Noise filter
-    from preprocessor import EventPreprocessor
-    signal, noise_count = preprocessor._filter_noise(raw_events)
-
-    # Fetch previous hourly blocks for context
-    prev_blocks = await _get_previous_hourly_blocks(target_date, target_hour, count=2)
-
-    # Sleep stats from extended window (18h back from window_start)
-    from datetime import datetime as dt
-    ws = dt.fromisoformat(start_utc.replace("Z", "+00:00"))
-    sleep_start = (ws - timedelta(hours=18)).isoformat().replace("+00:00", "Z")
-    sleep_events = await store.query_range(config.user_id, start=sleep_start, end=end_utc, limit=5000)
-    sleep_stats = compute_stats(sleep_events) if sleep_events else None
-    # Extract last raw step reading before this hour for cross-boundary correction
-    if sleep_stats and sleep_events:
-        prev_step_raw = 0
-        for e in sorted(sleep_events, key=lambda e: e.get("timestamp", "")):
-            if e.get("event_type") == "android.sensor.steps" and e.get("timestamp", "") < start_utc:
-                try:
-                    raw = e.get("raw_data", "{}")
-                    if isinstance(raw, str):
-                        raw = json.loads(raw)
-                    s = raw.get("cumulative_steps", 0)
-                    if isinstance(s, (int, float)):
-                        prev_step_raw = int(s)
-                except Exception:
-                    pass
-        sleep_stats["prev_step_raw"] = prev_step_raw
-
-    result = await generate_hourly_stats(
-        events=signal,
-        hour=target_hour,
-        date_str=target_date,
-        window_start=start_utc,
-        window_end=end_utc,
-        prev_blocks=prev_blocks,
-        signal_count=total,
-        noise_count=noise_count,
-        sleep_stats=sleep_stats,
-    )
-
-    if result is None:
-        logger.error(f"Hourly job failed for {target_date} H{target_hour}")
-        return
-
-    # Store as ai.stats.hourly event
-    data = hourly_result_to_dict(result)
-    msg = Message(
-        msg_id=str(uuid.uuid4()),
-        msg_type=MsgType.EVENT,
-        sender=Sender.SERVER,
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        payload={
-            "event_id": str(uuid.uuid4()),
-            "event_type": "ai.stats.hourly",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "raw": data,
-        },
-    )
-    await store.insert(config.user_id, msg)
-    logger.info(f"Hourly job done: {target_date} H{target_hour:02d} "
-                f"({total} raw, {len(signal)} signal, {noise_count} noise)")
-
-    # Chain: if this was the 23:00 block, trigger daily report
-    if target_hour == 23:
-        await _daily_job()
+async def _snapshot_0900():
+    """Morning snapshot — 09:00, covers 00:00-09:00."""
+    date_str = today_str()
+    await run_snapshot(store, config.user_id, date_str, "09:00", snapshot_cache, summary_cache)
 
 
-async def _daily_job():
-    """Daily summary at midnight, reading ai.stats.hourly blocks."""
+async def _snapshot_1200():
+    """Midday snapshot — 12:00, covers 09:00-12:00."""
+    date_str = today_str()
+    await run_snapshot(store, config.user_id, date_str, "12:00", snapshot_cache, summary_cache)
+
+
+async def _snapshot_1600():
+    """Afternoon snapshot — 16:00, covers 12:00-16:00."""
+    date_str = today_str()
+    await run_snapshot(store, config.user_id, date_str, "16:00", snapshot_cache, summary_cache)
+
+
+async def _snapshot_2100():
+    """Evening snapshot — 21:00, covers 16:00-21:00."""
+    date_str = today_str()
+    await run_snapshot(store, config.user_id, date_str, "21:00", snapshot_cache, summary_cache)
+
+
+async def _snapshot_0001():
+    """Daily final — 00:01, covers 21:00-24:00, persists as ai.summary.daily."""
     zone = timezone(timedelta(hours=8))
     now = datetime.now(zone)
-    target_date = (now - timedelta(hours=1)).strftime("%Y-%m-%d") if now.hour < 5 else now.strftime("%Y-%m-%d")
-    await generate_summary(store, config.user_id, "daily", target_date, summary_cache)
+    target_date = (now - timedelta(hours=1)).strftime("%Y-%m-%d")
+    await run_snapshot(store, config.user_id, target_date, "00:01", snapshot_cache, summary_cache)
 
 
 async def _weekly_job():
@@ -204,45 +86,19 @@ async def _monthly_job():
     await generate_summary(store, config.user_id, "monthly", month_label, summary_cache)
 
 
-async def _interval_job():
-    """[DEPRECATED] Replaced by _hourly_job. Kept for transition."""
-    pass
-
-
-async def _get_previous_hourly_blocks(date_str: str, hour: int, count: int = 2) -> list[dict]:
-    """Fetch previous ai.stats.hourly blocks for context. Never crosses day boundary."""
-    blocks = []
-    current_hour = hour
-    while len(blocks) < count and current_hour > 0:
-        current_hour -= 1
-
-        # Query for this hour (same date only)
-        start, end = utc_range_for_local_date(date_str)
-        rows = await store.query_range_all(config.user_id, start, end)
-        for row in rows:
-            if row.get("event_type") == "ai.stats.hourly":
-                raw = row.get("raw_data", "{}")
-                if isinstance(raw, str):
-                    try:
-                        raw = json.loads(raw)
-                    except Exception:
-                        continue
-                if raw.get("hour") == current_hour and raw.get("date") == date_str:
-                    blocks.insert(0, raw)
-                    break
-
-    return blocks
-
-
-# ── Lifespan ────────────────────────────────────────────────
+# ── Lifespan ────────────────────────────────────────────────────
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     await store.init()
-    scheduler.every_interval(minutes=60, fn=_hourly_job, name="hourly-stats")
-    scheduler.every_day(hour=0, minute=1, fn=_daily_job, name="daily-summary-midnight")
-    scheduler.every_day(hour=12, minute=5, fn=_daily_job, name="daily-summary-noon")
+    # Snapshot schedule (5 nodes per day)
+    scheduler.every_day(hour=9, minute=1, fn=_snapshot_0900, name="snapshot-0900")
+    scheduler.every_day(hour=12, minute=1, fn=_snapshot_1200, name="snapshot-1200")
+    scheduler.every_day(hour=16, minute=1, fn=_snapshot_1600, name="snapshot-1600")
+    scheduler.every_day(hour=21, minute=1, fn=_snapshot_2100, name="snapshot-2100")
+    scheduler.every_day(hour=0, minute=1, fn=_snapshot_0001, name="snapshot-0001")
+    # Weekly / Monthly
     scheduler.every_day(hour=0, minute=5, fn=_weekly_job,
                         name="weekly-summary", days_of_week=[0])  # Monday only
     scheduler.every_day(hour=0, minute=10, fn=_monthly_job,
@@ -256,14 +112,14 @@ app = FastAPI(title="Zendo Server", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
-# ─── REST API ────────────────────────────────────────────────
+# ─── REST API ────────────────────────────────────────────────────
 
 @app.get("/ping")
 async def ping():
     return {"status": "ok"}
 
 
-# ── Events ──────────────────────────────────────────────────
+# ── Events ──────────────────────────────────────────────────────
 
 @app.get("/events/{user_id}")
 async def get_events(user_id: str, limit: int = 50, cursor: str | None = None, type: str | None = None):
@@ -288,7 +144,7 @@ async def get_events_hour(user_id: str, date: str, hour: int, limit: int = 100):
     return {"events": rows, "hour": hour, "date": date}
 
 
-# ── Stats ───────────────────────────────────────────────────
+# ── Stats ───────────────────────────────────────────────────────
 
 @app.get("/stats/{user_id}")
 async def get_stats(
@@ -297,7 +153,7 @@ async def get_stats(
     date: str | None = None,
     with_insights: bool = False,
 ):
-    """Get aggregated stats. Insights served from cache (no on-demand AI)."""
+    """Get aggregated stats. No dependency on hourly blocks — uses raw events + cache."""
     zone = timezone(timedelta(hours=8))
     local_now = datetime.now(timezone.utc).astimezone(zone)
 
@@ -318,113 +174,44 @@ async def get_stats(
         start, end = utc_range_for_local_date(target_date)
 
         if period == "today":
-            # 1. Find latest hourly block for real-time cumulative stats
-            hourly_rows = await store.query_range_all(user_id, start, end)
-            latest_hourly = None
-            for row in hourly_rows:
-                if row.get("event_type") == "ai.stats.hourly":
-                    raw = row.get("raw_data", "{}")
-                    if isinstance(raw, str):
-                        try:
-                            raw = json.loads(raw)
-                        except Exception:
-                            continue
-                    if raw.get("date") == target_date:
-                        if latest_hourly is None or raw.get("hour", -1) > latest_hourly.get("hour", -1):
-                            latest_hourly = raw
+            # Check daily summary cache first (may have state_timeline-based sleep)
+            cached = await summary_cache.get(user_id, "daily", target_date)
 
-            # 2. Sleep from hourly block with most nap data (not just latest)
-            best_sleep_hourly = None
-            best_nap = -1.0
-            for hour_row in hourly_rows:
-                if hour_row.get("event_type") == "ai.stats.hourly":
-                    raw_data = hour_row.get("raw_data", "{}")
-                    if isinstance(raw_data, str):
-                        try: raw_data = json.loads(raw_data)
-                        except Exception: continue
-                    if raw_data.get("date") == target_date:
-                        if latest_hourly is None or raw_data.get("hour", -1) > latest_hourly.get("hour", -1):
-                            latest_hourly = raw_data
-                        rs = raw_data.get("raw_stats", {})
-                        all_segs = rs.get("idle_segments", [])
-                        target_segs = [s for s in all_segs if s.get("date", target_date) == target_date]
-                        nap = sum(s["duration_minutes"] for s in target_segs if s["type"] == "nap") / 60.0
-                        if nap > best_nap:
-                            best_nap = nap
-                            best_sleep_hourly = raw_data
-            sleep_source = best_sleep_hourly or latest_hourly
-            if sleep_source:
-                rs = sleep_source.get("raw_stats", {})
-                all_segs = rs.get("idle_segments", [])
-                target_segs = [s for s in all_segs if s.get("date", target_date) == target_date]
-                sleep_stats = {
-                    "sleep_hours": sum(s["duration_minutes"] for s in target_segs if s["type"] == "sleep") / 60.0,
-                    "nap_hours": sum(s["duration_minutes"] for s in target_segs if s["type"] == "nap") / 60.0,
-                    "idle_segments": target_segs,
-                }
-            else:
-                # Fallback: no hourly block yet → compute from extended window
-                sleep_start = local_now - timedelta(hours=18)
-                sleep_start_utc = sleep_start.astimezone(timezone.utc).isoformat()
-                sleep_end_utc = local_now.astimezone(timezone.utc).isoformat()
-                sleep_events = await store.query_range(user_id, start=sleep_start_utc, end=sleep_end_utc, limit=3000)
-                sleep_stats = compute_stats(sleep_events) if sleep_events else {"sleep_hours": 0.0, "nap_hours": 0.0, "idle_segments": []}
+            # Compute stats from raw events for real-time data
+            events = await store.query_range_all(user_id, start, end)
+            raw_events = [e for e in events
+                          if not e.get("event_type", "").startswith("ai.summary.")
+                          and e.get("event_type") != "ai.stats.hourly"]
+            stats = compute_stats(raw_events) if raw_events else {
+                "steps": 0, "coding_minutes": 0, "git_commits": 0,
+                "total_spent": 0.0, "screen_minutes": 0, "desktop_minutes": 0,
+                "commute_minutes": 0, "notification_count": 0,
+                "sleep_hours": 0.0, "nap_hours": 0.0,
+                "top_apps": [], "consumption_items": [],
+                "activity_types": [], "top_browser_domains": [],
+                "notification_by_app": [], "idle_segments": [],
+            }
 
-            # 3. Merge: cumulative (AI-tracked live) + sleep (from hourly block)
-            if latest_hourly and latest_hourly.get("cumulative"):
-                cum = latest_hourly["cumulative"]
+            # If cached daily summary has LLM-detected sleep, prefer it
+            if cached:
+                cached_stats = cached.get("stats", {})
+                if cached_stats.get("sleep_hours", 0) > 0 or cached_stats.get("nap_hours", 0) > 0:
+                    stats["sleep_hours"] = cached_stats.get("sleep_hours", 0.0)
+                    stats["nap_hours"] = cached_stats.get("nap_hours", 0.0)
 
-                # Aggregate consumption_items from all today's hourly blocks (AI-extracted)
-                all_consumption: list[dict] = []
-                seen = set()
-                for row in hourly_rows:
-                    if row.get("event_type") == "ai.stats.hourly":
-                        r = row.get("raw_data", "{}")
-                        if isinstance(r, str):
-                            try: r = json.loads(r)
-                            except Exception: continue
-                        if r.get("date") == target_date:
-                            for ci in r.get("consumption_items", []):
-                                key = f"{ci.get('item','')}|{ci.get('amount',0)}"
-                                if key not in seen:
-                                    seen.add(key)
-                                    all_consumption.append(ci)
-
-                stats = {
-                    "steps": cum.get("steps", 0),
-                    "coding_minutes": cum.get("coding_minutes", 0),
-                    "git_commits": cum.get("git_commits", 0),
-                    "total_spent": cum.get("total_spent", 0.0),
-                    "screen_minutes": cum.get("screen_minutes", 0),
-                    "desktop_minutes": cum.get("desktop_minutes", 0),
-                    "commute_minutes": cum.get("commute_minutes", 0),
-                    "notification_count": cum.get("notification_count", 0),
-                    # From extended-window compute
-                    "sleep_hours": sleep_stats.get("sleep_hours", 0.0),
-                    "nap_hours": sleep_stats.get("nap_hours", 0.0),
-                    # Supplementary from latest hourly's raw_stats
-                    "battery_low": latest_hourly.get("raw_stats", {}).get("battery_low") if latest_hourly.get("raw_stats") else None,
-                    "battery_high": latest_hourly.get("raw_stats", {}).get("battery_high") if latest_hourly.get("raw_stats") else None,
-                    "avg_battery_temp": latest_hourly.get("raw_stats", {}).get("avg_battery_temp") if latest_hourly.get("raw_stats") else None,
-                    "top_apps": latest_hourly.get("raw_stats", {}).get("top_apps") or sleep_stats.get("top_apps", []),
-                    "consumption_items": all_consumption,
-                    "activity_types": latest_hourly.get("raw_stats", {}).get("activity_types", []),
-                    "top_browser_domains": latest_hourly.get("raw_stats", {}).get("top_browser_domains", []),
-                    "notification_by_app": latest_hourly.get("raw_stats", {}).get("notification_by_app", []),
-                    "idle_segments": sleep_stats.get("idle_segments", []),
-                    "date": target_date,
-                }
-            else:
-                # Fallback: no hourly block yet, compute from today + extended sleep
-                events = await store.query_range(user_id, start=start, end=end, limit=2000)
-                stats = compute_stats(events)
-                stats["sleep_hours"] = sleep_stats.get("sleep_hours", 0.0)
-                stats["nap_hours"] = sleep_stats.get("nap_hours", 0.0)
-                stats["date"] = target_date
-        else:
-            events = await store.query_range(user_id, start=start, end=end, limit=2000)
-            stats = compute_stats(events)
             stats["date"] = target_date
+        else:
+            # Past dates: prefer daily cache
+            cached = await summary_cache.get(user_id, "daily", target_date)
+            if cached and cached.get("stats"):
+                stats = {**cached["stats"], "date": target_date}
+            else:
+                events = await store.query_range_all(user_id, start, end)
+                raw_events = [e for e in events
+                              if not e.get("event_type", "").startswith("ai.summary.")
+                              and e.get("event_type") != "ai.stats.hourly"]
+                stats = compute_stats(raw_events) if raw_events else {}
+                stats["date"] = target_date
 
     elif period == "week":
         weekday = local_now.weekday()
@@ -452,7 +239,7 @@ async def get_stats(
     return result
 
 
-# ── Overview (compat, backed by SummaryCache) ────────────────
+# ── Overview ─────────────────────────────────────────────────────
 
 def _fmt_min(m: float) -> str:
     if not m or m <= 0:
@@ -476,88 +263,57 @@ def _build_overview_cards(stats: dict) -> list[dict]:
 
 @app.get("/overview/{user_id}")
 async def get_overview(user_id: str, date: str | None = None):
-    """Returns overview text (from daily cache) + stat cards (real-time for today)."""
+    """Returns overview (from daily cache) + stat cards + state_timeline + insights."""
     target_date = date or today_str()
 
-    # Text: from daily summary cache (AI-generated, once per day)
+    # Read from daily summary cache
     cached = await summary_cache.get(user_id, "daily", target_date)
-    overview_text = cached.get("overview") if cached else None
 
-    # Cards: real-time stats for today, cached/fallback for past
+    overview_text = cached.get("overview") if cached else None
+    insights = cached.get("insights", []) if cached else []
+    state_timeline = cached.get("state_timeline", []) if cached else []
+    key_events = cached.get("key_events", []) if cached else []
+
+    # Cards: for today, compute from raw events; for past, use cache
     zone = timezone(timedelta(hours=8))
-    local_now = datetime.now(timezone.utc).astimezone(zone)
     start, end = utc_range_for_local_date(target_date)
-    # Check daily summary cache for sleep (LLM-detected)
-    cached_sleep_hours = cached.get("stats", {}).get("sleep_hours", 0.0) if cached else 0.0
-    cached_nap_hours = cached.get("stats", {}).get("nap_hours", 0.0) if cached else 0.0
 
     if target_date == today_str():
-        # Today: use hourly cumulative for real-time stats, daily cache for insights
-        hourly_rows = await store.query_range_all(user_id, start, end)
-        latest_hourly = None
-        all_consumption = []
-        for row in hourly_rows:
-            if row.get("event_type") == "ai.stats.hourly":
-                raw = row.get("raw_data", "{}")
-                if isinstance(raw, str):
-                    try: raw = json.loads(raw)
-                    except Exception: continue
-                if raw.get("date") == target_date:
-                    all_consumption.extend(raw.get("consumption_items", []))
-                    if latest_hourly is None or raw.get("hour", -1) > latest_hourly.get("hour", -1):
-                        latest_hourly = raw
-
-        if latest_hourly and latest_hourly.get("cumulative"):
-            cum = latest_hourly["cumulative"]
-            card_stats = {
-                "steps": cum.get("steps", 0),
-                "coding_minutes": cum.get("coding_minutes", 0),
-                "total_spent": cum.get("total_spent", 0.0),
-                "screen_minutes": cum.get("screen_minutes", 0),
-                "notification_count": cum.get("notification_count", 0),
-                "sleep_hours": cached_sleep_hours,
-                "nap_hours": cached_nap_hours,
-                "consumption_items": all_consumption,
-            }
-        else:
-            card_stats = {"steps": 0, "coding_minutes": 0, "total_spent": 0.0,
-                          "screen_minutes": 0, "notification_count": 0, "sleep_hours": 0.0}
-        insights = cached.get("insights", []) if cached else []
+        # Today: compute stats from raw events for real-time values
+        events = await store.query_range_all(user_id, start, end)
+        raw_events = [e for e in events
+                      if not e.get("event_type", "").startswith("ai.summary.")
+                      and e.get("event_type") != "ai.stats.hourly"]
+        card_stats = compute_stats(raw_events) if raw_events else {
+            "steps": 0, "coding_minutes": 0, "total_spent": 0.0,
+            "screen_minutes": 0, "notification_count": 0,
+            "sleep_hours": 0.0, "nap_hours": 0.0,
+        }
+        # Prefer LLM-detected sleep from cache if available
+        cached_stats = cached.get("stats", {}) if cached else {}
+        if cached_stats.get("sleep_hours", 0) > 0 or cached_stats.get("nap_hours", 0) > 0:
+            card_stats["sleep_hours"] = cached_stats["sleep_hours"]
+            card_stats["nap_hours"] = cached_stats["nap_hours"]
+        # Use snapshot cache for interim state_timeline on today
+        if not state_timeline:
+            snap = snapshot_cache.get(user_id, target_date)
+            if snap:
+                state_timeline = snap.get("state_timeline", [])
+                key_events = snap.get("key_events", [])
     else:
-        # Past dates: prefer daily cache, fallback to hourly cumulative
-        card_stats = cached.get("stats", {}) if cached else {}
-        insights = cached.get("insights", []) if cached else []
-
-        if not card_stats:
-            # Fallback: aggregate from hourly blocks (no sleep — wait for daily summary)
-            hourly_rows = await store.query_range_all(user_id, start, end)
-            latest_hourly = None
-            all_consumption = []
-            for row in hourly_rows:
-                if row.get("event_type") == "ai.stats.hourly":
-                    raw = row.get("raw_data", "{}")
-                    if isinstance(raw, str):
-                        try: raw = json.loads(raw)
-                        except Exception: continue
-                    if raw.get("date") == target_date:
-                        all_consumption.extend(raw.get("consumption_items", []))
-                        if latest_hourly is None or raw.get("hour", -1) > latest_hourly.get("hour", -1):
-                            latest_hourly = raw
-            if latest_hourly and latest_hourly.get("cumulative"):
-                cum = latest_hourly["cumulative"]
-                card_stats = {
-                    "steps": cum.get("steps", 0),
-                    "coding_minutes": cum.get("coding_minutes", 0),
-                    "total_spent": cum.get("total_spent", 0.0),
-                    "screen_minutes": cum.get("screen_minutes", 0),
-                    "notification_count": cum.get("notification_count", 0),
-                    "sleep_hours": cached_sleep_hours,
-                    "nap_hours": cached_nap_hours,
-                    "consumption_items": all_consumption,
-                }
-            else:
-                card_stats = {"steps": 0, "coding_minutes": 0, "total_spent": 0.0,
-                              "screen_minutes": 0, "notification_count": 0, "sleep_hours": 0.0}
+        # Past: prefer cache, fallback to compute_stats
+        if cached and cached.get("stats"):
+            card_stats = cached["stats"]
+        else:
+            events = await store.query_range_all(user_id, start, end)
+            raw_events = [e for e in events
+                          if not e.get("event_type", "").startswith("ai.summary.")
+                          and e.get("event_type") != "ai.stats.hourly"]
+            card_stats = compute_stats(raw_events) if raw_events else {
+                "steps": 0, "coding_minutes": 0, "total_spent": 0.0,
+                "screen_minutes": 0, "notification_count": 0,
+                "sleep_hours": 0.0, "nap_hours": 0.0,
+            }
 
     return {
         "date": target_date,
@@ -565,46 +321,30 @@ async def get_overview(user_id: str, date: str | None = None):
         "cards": _build_overview_cards(card_stats),
         "stats": card_stats,
         "insights": insights,
+        "state_timeline": state_timeline,
+        "key_events": key_events,
     }
 
 
-# ── Hourly Stats ─────────────────────────────────────────────
+# ── Hourly (deprecated — returns empty for backward compat) ─────
 
 @app.get("/hourly/{user_id}")
 async def get_hourly(user_id: str, date: str | None = None):
-    """Get hourly stats for a date. Returns all ai.stats.hourly blocks.
-
-    Each block contains: narrative, hourly/cumulative stats, git commits,
-    important notifications, browser visits, consumption items, patterns.
+    """[DEPRECATED] Hourly blocks are no longer generated in v4.
+    Returns empty array for backward compatibility.
+    Use /overview/{user_id} for state_timeline instead.
     """
     target_date = date or today_str()
-    start, end = utc_range_for_local_date(target_date)
-    rows = await store.query_range_all(user_id, start, end)
-
-    blocks = []
-    for row in rows:
-        if row.get("event_type") != "ai.stats.hourly":
-            continue
-        raw = row.get("raw_data", "{}")
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except Exception:
-                continue
-        if raw.get("date") == target_date:
-            blocks.append(raw)
-
-    blocks.sort(key=lambda b: b.get("hour", 0))
-    return {"date": target_date, "blocks": blocks, "count": len(blocks)}
+    return {"date": target_date, "blocks": [], "count": 0}
 
 
-# ── Unified Summary endpoints ────────────────────────────────
+# ── Unified Summary endpoints ────────────────────────────────────
 
 @app.get("/summary/{user_id}/{period}")
 async def get_summary(user_id: str, period: str, date: str | None = None):
     """Get a cached summary for a period. Never calls AI on demand.
 
-    period: "daily" | "weekly" | "monthly" | "interval"
+    period: "daily" | "weekly" | "monthly"
     date: YYYY-MM-DD for daily, week label for weekly, month label for monthly
     """
     target = date or today_str()
@@ -618,7 +358,7 @@ async def get_summary(user_id: str, period: str, date: str | None = None):
 async def trigger_summary(user_id: str, period: str, date: str):
     """Manually trigger summary generation for any period.
 
-    period: "daily" | "weekly" | "monthly" | "interval"
+    period: "daily" | "weekly" | "monthly"
     date: identifier for the period
     """
     try:
@@ -639,7 +379,7 @@ async def trigger_summary_daily(user_id: str, date: str):
     return await trigger_summary(user_id, "daily", date)
 
 
-# ── Voice / Audio ────────────────────────────────────────────
+# ── Voice / Audio ────────────────────────────────────────────────
 
 @app.post("/parse-voice/{user_id}")
 async def trigger_voice_parse(user_id: str, event_id: str):
@@ -697,7 +437,7 @@ async def serve_audio(user_id: str, filename: str):
     return FileResponse(filepath, media_type="audio/aac")
 
 
-# ── Delete events ──────────────────────────────────────────
+# ── Delete events ──────────────────────────────────────────────
 
 @app.delete("/events/{user_id}")
 async def delete_events(
@@ -727,11 +467,12 @@ async def delete_events(
     # Invalidate cache if daily summary was deleted
     if event_type == "ai.summary.daily":
         summary_cache.invalidate("daily", date)
+        snapshot_cache.invalidate(user_id, date)
 
     return {"deleted": deleted, "event_type": event_type, "date": date, "hour": hour}
 
 
-# ── WebSocket ────────────────────────────────────────────────
+# ── WebSocket ────────────────────────────────────────────────────
 
 @app.websocket("/ws/{user_id}/{device_type}")
 async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
@@ -788,7 +529,7 @@ async def ws_endpoint(websocket: WebSocket, user_id: str, device_type: str):
         await hub.disconnect(user_id, device_type)
 
 
-# ── AI pipeline helpers ──────────────────────────────────────
+# ── AI pipeline helpers ──────────────────────────────────────────
 
 async def _handle_user_input(user_id: str, event_id: str, text: str):
     """Parse user input (voice transcript or typed text) and store results."""
