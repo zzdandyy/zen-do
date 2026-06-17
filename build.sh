@@ -53,13 +53,9 @@ fi
 echo ""
 echo "[3/3] Server"
 
-if command -v docker &>/dev/null; then
-    docker build -t zen-do-server . 2>&1 | tail -1
-    echo "  → Docker image: zen-do-server"
-    echo "  → Deploy with: bash deploy/deploy.sh"
-else
-    echo "  SKIP: Docker not available"
-fi
+echo "  → PM2 deploy: make deploy-pm2"
+echo "  → Server is Python source, no build needed"
+echo "  → Config: server/ecosystem.config.json"
 
 # ── Done ─────────────────────────────────────────────────
 echo ""
