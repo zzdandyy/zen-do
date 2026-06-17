@@ -72,9 +72,8 @@ cd android && ./gradlew assembleDebug  # Build Android APK alone
 - `desktop-agent/installer.py` — Git hooks (post-commit/post-checkout/post-merge) + shell command hook
 - `desktop-agent/tray.py` — System tray icon with "Z" logo, connected/disconnected status, Open/Edit/Quit menu
 - `desktop-agent/config.py` — Pydantic config model with defaults
-- `desktop-agent/web/` — Web UI SPA: three-column dashboard (daily summary 40% / state timeline 35% / overview+insights 25%)
+- `desktop-agent/web/` — Web UI SPA: two-column dashboard (daily summary 55% / overview+insights 45%)
   - Lucide SVG icons via CDN (no build step), glassmorphism topbar, dark mode via `prefers-color-scheme`
-  - State Timeline replaces hourly blocks: segments show time_range, state_label, evidence tags
   - AI overview with clickable stat cards (steps, coding, spending, screen, notifications, sleep)
   - Manual summary trigger button
 

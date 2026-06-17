@@ -136,6 +136,9 @@ def compute_stats(events: list[dict], prev_step_raw: int = 0) -> dict:
                             dur = gap_s
                     except (ValueError, TypeError):
                         pass
+                # Hard cap: max 5 min per event (prevents overnight/sleep overcount)
+                if dur > 300:
+                    dur = 300
                 stats["screen_minutes"] += dur / 60
                 foreground_apps[pkg] += int(dur)
                 last_fg_ts = ts
@@ -185,6 +188,9 @@ def compute_stats(events: list[dict], prev_step_raw: int = 0) -> dict:
             dur = raw.get("duration_s", 0)
             app = (raw.get("app_name", "") or "").lower()
             if isinstance(dur, (int, float)):
+                # Hard cap: max 5 min per event (prevents overnight overcount)
+                if dur > 300:
+                    dur = 300
                 stats["desktop_minutes"] += dur / 60
                 if any(ca in app for ca in last_coding_apps):
                     stats["coding_minutes"] += dur / 60

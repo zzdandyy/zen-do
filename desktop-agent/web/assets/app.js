@@ -229,17 +229,7 @@
     // ── Screen detail ──
     else if (key === 'screen_minutes') {
       body = '<div class="card-detail-value">' + c.value + '<span class="stat-unit">' + (stats.screen_minutes >= 60 ? 'h' : '') + '</span></div>';
-      if (timeline.length) {
-        body += '<div class="detail-list">';
-        timeline.forEach(s => {
-          body += '<div class="detail-item">' +
-            '<span class="re-title">' + esc(s.state_label) + '</span>' +
-            '<span class="re-time">' + esc(s.time_range) + '</span></div>';
-        });
-        body += '</div>';
-      } else {
-        body += '<div class="empty-hint" style="padding:12px;font-size:13px">暂无数据</div>';
-      }
+      body += '<div class="detail-sub">手机 + 桌面使用时间</div>';
     }
 
     // ── Notification detail ──
